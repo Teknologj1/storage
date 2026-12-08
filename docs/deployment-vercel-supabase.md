@@ -11,7 +11,7 @@
 
 1. Importe `Teknologj1/storage` e mantenha a raiz do projeto na raiz do repositório.
 2. Adicione as variáveis descritas em `apps/api/.env.example` nos ambientes desejados. O modo inicial é `VISION_PROVIDER=demo`; a análise OpenAI exige `OPENAI_API_KEY` e configuração explícita.
-3. Gere um `CRON_SECRET` longo e aleatório. O cron horário chama a limpeza de fotos expiradas.
+3. Gere um `CRON_SECRET` longo e aleatório. No plano Hobby, o cron diário chama a limpeza de fotos vencidas. Como a execução é diária, a exclusão física pode ocorrer até cerca de 24 horas após o prazo de retenção de 24 horas; para exclusão mais próxima do prazo, use um plano com cron horário ou um agendador externo.
 4. O build publica `apps/portal/dist`; chamadas `/api/*` passam pelo handler Fastify em `api/[...path].ts`.
 
 ## Limites e segurança antes de produção
