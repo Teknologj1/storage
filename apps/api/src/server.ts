@@ -119,8 +119,12 @@ app.post<{ Body: Partial<EstimateRequest> }>("/api/v1/estimates", async (request
   if (!body?.tenantId || body.consentAccepted !== true || !Array.isArray(body.photos) || body.photos.length < 2 || body.photos.length > 8) {
     return reply.code(400).send({ error: "invalid_request", message: "Aceite o processamento e informe tenantId e de duas a oito fotos." });
   }
-  const photoAssets = await Promise.all(body.photos.map((photo) => store.getAsset(body.tenantId!, photo.assetId)));
-  if (photoAssets.some((asset, index) => !asset || asset.sha256 !== body.photos![index].sha256)) {
+  const photos = body.photos;
+  const photoAssets = await Promise.all(photos.map(async (photo) => ({
+    photo,
+    asset: await store.getAsset(body.tenantId!, photo.assetId),
+  })));
+  if (photoAssets.some(({ photo, asset }) => !asset || asset.sha256 !== photo.sha256)) {
     return reply.code(400).send({ error: "invalid_photo_reference", message: "Uma ou mais fotos não pertencem a este tenant ou expiraram." });
   }
   const estimateId = randomUUID();
