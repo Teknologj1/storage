@@ -1,14 +1,26 @@
 {
-  "framework": null,
-  "installCommand": "pnpm install",
-  "buildCommand": "pnpm run build",
-  "outputDirectory": "apps/portal/dist",
-  "functions": {
-    "api/[...path].ts": {
-      "maxDuration": 60,
-      "includeFiles": "apps/api/migrations/**/*.sql"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "api": {
+      "root": "apps/api",
+      "framework": "fastify",
+      "entrypoint": "src/index.ts",
+      "functions": {
+        "src/index.ts": {
+          "maxDuration": 60,
+          "includeFiles": "migrations/**/*.sql"
+        }
+      }
+    },
+    "portal": {
+      "root": "apps/portal",
+      "framework": "vite"
     }
   },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "api" } },
+    { "source": "/(.*)", "destination": { "service": "portal" } }
+  ],
   "crons": [
     { "path": "/api/internal/cleanup", "schedule": "0 3 * * *" }
   ]

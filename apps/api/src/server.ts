@@ -3,7 +3,6 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { MemoryAuditRepository } from "@espaco/audit";
 import { ALGORITHM_VERSION, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
 import { DemoVisionProvider } from "@espaco/vision-provider";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
@@ -71,19 +70,19 @@ async function pruneExpiredPhotos(): Promise<number> {
 
 if (!process.env.VERCEL) void pruneExpiredPhotos().catch((error) => app.log.error({ err: error }, "initial photo cleanup failed"));
 
-app.get("/healthz", async () => ({ status: "ok", service: "space-estimation-api", version: "0.2.0" }));
-app.get("/internal/cleanup", async (request, reply) => {
+app.get("/api/healthz", async () => ({ status: "ok", service: "space-estimation-api", version: "0.2.0" }));
+app.get("/api/internal/cleanup", async (request, reply) => {
   const secret = process.env.CRON_SECRET;
   if (!secret || request.headers.authorization !== `Bearer ${secret}`) return reply.code(401).send({ error: "unauthorized" });
   return { deleted: await pruneExpiredPhotos() };
 });
-app.get("/v1/meta", async () => ({
+app.get("/api/v1/meta", async () => ({
   visionProvider: vision.providerName, providerMode, uploadMaxBytes: MAX_UPLOAD_BYTES,
   allowedImageTypes: ["image/jpeg", "image/png", "image/webp"],
   photoRetentionHours: 24,
 }));
 
-app.post<{ Querystring: { tenantId?: string } }>("/v1/uploads", async (request, reply) => {
+app.post<{ Querystring: { tenantId?: string } }>("/api/v1/uploads", async (request, reply) => {
   const tenantId = request.query.tenantId;
   if (!tenantId) return reply.code(400).send({ error: "tenant_required" });
   const part = await request.file();
@@ -91,18 +90,19 @@ app.post<{ Querystring: { tenantId?: string } }>("/v1/uploads", async (request, 
   const bytes = await part.toBuffer();
   if (!LocalImageStorage.isValidImage(part.mimetype, bytes)) return reply.code(415).send({ error: "unsupported_or_invalid_image" });
   const asset = await imageStorage.save(tenantId, part.mimetype, bytes);
-  await store.addAsset(asset);
+  try { await store.addAsset(asset); }
+  catch (error) { await imageStorage.delete(asset); throw error; }
   return reply.code(201).send({
     assetId: asset.assetId, sha256: asset.sha256, view: "unknown",
     mimeType: asset.mimeType, byteSize: asset.byteSize, expiresInHours: 24,
   });
 });
 
-app.get<{ Querystring: { tenantId?: string } }>("/v1/boxes", async (request) => {
+app.get<{ Querystring: { tenantId?: string } }>("/api/v1/boxes", async (request) => {
   const tenantId = request.query.tenantId ?? "demo-tenant";
   return store.getBoxes(tenantId);
 });
-app.put<{ Body: { tenantId?: string; boxes?: StorageBox[] } }>("/v1/boxes", async (request, reply) => {
+app.put<{ Body: { tenantId?: string; boxes?: StorageBox[] } }>("/api/v1/boxes", async (request, reply) => {
   const { tenantId, boxes } = request.body ?? {};
   if (!tenantId || !Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
     !box.id || !box.label || typeof box.available !== "boolean" ||
@@ -111,10 +111,10 @@ app.put<{ Body: { tenantId?: string; boxes?: StorageBox[] } }>("/v1/boxes", asyn
   await store.saveBoxes(tenantId, boxes);
   return { tenantId, boxes };
 });
-app.get<{ Querystring: { tenantId?: string } }>("/v1/estimates", async (request) =>
+app.get<{ Querystring: { tenantId?: string } }>("/api/v1/estimates", async (request) =>
   store.listEstimates(request.query.tenantId ?? "demo-tenant"));
 
-app.post<{ Body: Partial<EstimateRequest> }>("/v1/estimates", async (request, reply) => {
+app.post<{ Body: Partial<EstimateRequest> }>("/api/v1/estimates", async (request, reply) => {
   const body = request.body;
   if (!body?.tenantId || body.consentAccepted !== true || !Array.isArray(body.photos) || body.photos.length < 2 || body.photos.length > 8) {
     return reply.code(400).send({ error: "invalid_request", message: "Aceite o processamento e informe tenantId e de duas a oito fotos." });
@@ -170,7 +170,7 @@ app.post<{ Body: Partial<EstimateRequest> }>("/v1/estimates", async (request, re
   }
 });
 
-app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/v1/estimates/:id/review", async (request, reply) => {
+app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/api/v1/estimates/:id/review", async (request, reply) => {
   const record = await store.getEstimate(request.params.id);
   if (!record) return reply.code(404).send({ error: "estimate_not_found" });
   const items = request.body?.items;
@@ -194,12 +194,12 @@ app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/v1/estim
   return result;
 });
 
-app.get<{ Params: { id: string } }>("/v1/estimates/:id", async (request, reply) => {
+app.get<{ Params: { id: string } }>("/api/v1/estimates/:id", async (request, reply) => {
   const record = await store.getEstimate(request.params.id);
   if (!record) return reply.code(404).send({ error: "estimate_not_found" });
   return record.result;
 });
-app.get<{ Params: { id: string } }>("/v1/estimates/:id/audit", async (request, reply) => {
+app.get<{ Params: { id: string } }>("/api/v1/estimates/:id/audit", async (request, reply) => {
   const record = await store.getEstimate(request.params.id);
   if (!record) return reply.code(404).send({ error: "estimate_not_found" });
   return store.listByEstimate(request.params.id);

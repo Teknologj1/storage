@@ -9,10 +9,16 @@
 
 ## Preparar Vercel
 
-1. Importe `Teknologj1/storage` e mantenha a raiz do projeto na raiz do repositório.
+1. Importe `Teknologj1/storage` como projeto Vercel Services, com a raiz do projeto na raiz do repositório. `vercel.json` define os serviços `api` e `portal`.
 2. Adicione as variáveis descritas em `apps/api/.env.example` nos ambientes desejados. O modo inicial é `VISION_PROVIDER=demo`; a análise OpenAI exige `OPENAI_API_KEY` e configuração explícita.
 3. Gere um `CRON_SECRET` longo e aleatório. No plano Hobby, o cron diário chama a limpeza de fotos vencidas. Como a execução é diária, a exclusão física pode ocorrer até cerca de 24 horas após o prazo de retenção de 24 horas; para exclusão mais próxima do prazo, use um plano com cron horário ou um agendador externo.
-4. O build publica `apps/portal/dist`; chamadas `/api/*` passam pelo handler Fastify em `api/[...path].ts`.
+4. A rota pública `/api/*` vai para o serviço Fastify; as demais rotas vão para o portal Vite. O cron chama `/api/internal/cleanup`.
+
+### Serviços e tráfego
+
+- `api`: serviço Fastify público apenas sob `/api/*`, necessário porque o navegador do cliente envia fotos e consulta estimativas pelo domínio compartilhado.
+- `portal`: serviço Vite público sob `/*`; o fallback vem depois da rota `/api/*`.
+- Não há binding entre os serviços: o portal é estático e chama a rota pública pelo navegador. O serviço API chama apenas Supabase e o provedor visual. Um binding Vercel só se aplicaria se um serviço chamasse outro no servidor.
 
 ## Limites e segurança antes de produção
 

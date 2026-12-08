@@ -3,7 +3,7 @@ async function videoToFrames(file: File): Promise<Blob[]> {
 /**
  * Embed:
  * <script type="module" src="https://cdn.example.com/space-estimator.js"></script>
- * <space-estimator api-base="https://api.example.com" tenant-id="public-tenant-id"></space-estimator>
+ * <space-estimator api-base="https://app.example.com/api" tenant-id="public-tenant-id"></space-estimator>
  * Never put provider secrets in page markup. The server must enforce origin allowlists and quotas.
  */
 class SpaceEstimatorElement extends HTMLElement {

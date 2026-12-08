@@ -15,12 +15,14 @@ function objectKey(tenantId: string, assetId: string, mimeType: string): string 
 /** Private Supabase Storage bucket adapter. Keep the service role key server-side only. */
 export class SupabaseImageStorage implements ImageStorage {
   private readonly baseUrl: string;
+  private readonly bucketUrl: string;
   private readonly headers: Record<string, string>;
   private readonly bucket: string;
   constructor(url: string, serviceRoleKey: string, bucket = "estimate-photos") {
     this.baseUrl = url.replace(/\/$/, "") + "/storage/v1/object";
     this.headers = { apikey: serviceRoleKey, authorization: `Bearer ${serviceRoleKey}` };
     this.bucket = bucket;
+    this.bucketUrl = `${this.baseUrl}/${encodeURIComponent(this.bucket)}`;
   }
   private objectUrl(key: string): string {
     return `${this.baseUrl}/${encodeURIComponent(this.bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
@@ -40,7 +42,11 @@ export class SupabaseImageStorage implements ImageStorage {
     return { mimeType: asset.mimeType, bytes: Buffer.from(await response.arrayBuffer()) };
   }
   async delete(asset: ImageAssetRecord): Promise<void> {
-    const response = await fetch(this.objectUrl(asset.storagePath), { method: "DELETE", headers: this.headers });
+    const response = await fetch(this.bucketUrl, {
+      method: "DELETE",
+      headers: { ...this.headers, "content-type": "application/json" },
+      body: JSON.stringify({ prefixes: [asset.storagePath] }),
+    });
     if (!response.ok && response.status !== 404) throw new Error(`supabase_storage_delete_failed_${response.status}`);
   }
 }
