@@ -13,9 +13,11 @@ export function recommendBox(estimateId: string, analysis: VisionAnalysis, boxes
     .filter((b) => b.usableLengthM * b.usableWidthM >= estimatedFloorAreaM2)
     .filter((b) => b.usableHeightM >= Math.max(...analysis.items.map((i) => i.dimensionsM.height), 0))
     .filter((b) => analysis.items.every((i) => {
-      const dims = [i.dimensionsM.length, i.dimensionsM.width, i.dimensionsM.height].sort((x, y) => x - y);
-      const opening = [b.doorWidthM, b.doorHeightM].sort((x, y) => x - y);
-      return dims[0] <= opening[0] && dims[1] <= opening[1];
+      const itemShortSide = Math.min(i.dimensionsM.length, i.dimensionsM.width);
+      const itemLongSide = Math.max(i.dimensionsM.length, i.dimensionsM.width);
+      const openingShortSide = Math.min(b.doorWidthM, b.doorHeightM);
+      const openingLongSide = Math.max(b.doorWidthM, b.doorHeightM);
+      return itemShortSide <= openingShortSide && itemLongSide <= openingLongSide;
     }))
     .sort((a, b) => a.usableLengthM * a.usableWidthM - b.usableLengthM * b.usableWidthM);
   const best = eligible[0];
