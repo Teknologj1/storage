@@ -10,18 +10,33 @@
           "maxDuration": 60,
           "includeFiles": "migrations/**/*.sql"
         }
-      }
+      },
+      "installCommand": "cd ../.. && npx --yes pnpm@10.0.0 install --filter @espaco/api... --no-frozen-lockfile"
     },
     "portal": {
       "root": "apps/portal",
-      "framework": "vite"
+      "framework": "vite",
+      "installCommand": "cd ../.. && npx --yes pnpm@10.0.0 install --filter @espaco/portal... --no-frozen-lockfile"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": { "service": "api" } },
-    { "source": "/(.*)", "destination": { "service": "portal" } }
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "portal"
+      }
+    }
   ],
   "crons": [
-    { "path": "/api/internal/cleanup", "schedule": "0 3 * * *" }
+    {
+      "path": "/api/internal/cleanup",
+      "schedule": "0 3 * * *"
+    }
   ]
 }
