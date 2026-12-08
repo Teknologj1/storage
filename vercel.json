@@ -1,0 +1,15 @@
+{
+  "framework": null,
+  "installCommand": "pnpm install",
+  "buildCommand": "pnpm run build",
+  "outputDirectory": "apps/portal/dist",
+  "functions": {
+    "api/[...path].ts": {
+      "maxDuration": 60,
+      "includeFiles": "apps/api/migrations/**/*.sql"
+    }
+  },
+  "crons": [
+    { "path": "/api/internal/cleanup", "schedule": "0 * * * *" }
+  ]
+}

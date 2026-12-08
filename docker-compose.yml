@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: espaco_certo
+      POSTGRES_USER: espaco
+      POSTGRES_PASSWORD: local_dev_only
+    ports:
+      - "5434:5432"
+    volumes:
+      - espaco_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U espaco -d espaco_certo"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  espaco_postgres:

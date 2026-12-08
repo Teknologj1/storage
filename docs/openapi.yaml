@@ -1,0 +1,192 @@
+openapi: 3.1.0
+info:
+  title: Boxly Estimation API
+  version: 0.2.0
+  description: API própria do portal independente. Autenticação por tenant ainda precisa ser implementada antes de exposição pública.
+servers:
+  - url: http://127.0.0.1:4100
+paths:
+  /healthz:
+    get:
+      responses:
+        "200": { description: Serviço disponível }
+  /v1/meta:
+    get:
+      responses:
+        "200":
+          description: Capacidades públicas do ambiente, sem segredos
+  /v1/uploads:
+    post:
+      summary: Upload temporário de uma imagem
+      parameters:
+        - in: query
+          name: tenantId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201": { description: Imagem salva por até 24 horas }
+        "400": { description: Arquivo ou tenant ausente }
+        "413": { description: Arquivo acima de 8 MB }
+        "415": { description: Formato ou assinatura de imagem inválidos }
+  /v1/boxes:
+    get:
+      summary: Consultar catálogo do tenant
+      parameters:
+        - in: query
+          name: tenantId
+          schema: { type: string }
+      responses:
+        "200": { description: Catálogo próprio }
+    put:
+      summary: Substituir catálogo do tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenantId, boxes]
+              properties:
+                tenantId: { type: string }
+                boxes:
+                  type: array
+                  items: { $ref: "#/components/schemas/StorageBox" }
+      responses:
+        "200": { description: Catálogo salvo }
+        "400": { description: Catálogo inválido }
+  /v1/estimates:
+    get:
+      summary: Listar histórico do tenant
+      parameters:
+        - in: query
+          name: tenantId
+          schema: { type: string }
+      responses:
+        "200": { description: Estimativas recentes }
+    post:
+      summary: Analisar fotos e gerar um rascunho de inventário
+      description: Requer consentimento e referências de imagens obtidas por POST /v1/uploads. A recomendação final só é calculada após revisão.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenantId, consentAccepted, photos]
+              properties:
+                tenantId: { type: string, minLength: 1 }
+                consentAccepted: { type: boolean, const: true }
+                externalReference: { type: string }
+                photos:
+                  type: array
+                  minItems: 2
+                  maxItems: 8
+                  items: { $ref: "#/components/schemas/PhotoReference" }
+      responses:
+        "201":
+          description: Inventário candidato para revisão
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EstimateResult" }
+        "400": { description: Solicitação ou referências inválidas }
+        "502": { description: Falha no provedor de visão }
+  /v1/estimates/{id}/review:
+    put:
+      summary: Confirmar ou corrigir inventário e calcular recomendação
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/DetectedItem" } }
+      responses:
+        "200": { description: Resultado final com box sugerido }
+        "400": { description: Inventário inválido }
+        "404": { description: Estimativa não encontrada }
+  /v1/estimates/{id}:
+    get:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Estimativa }
+        "404": { description: Estimativa não encontrada }
+  /v1/estimates/{id}/audit:
+    get:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Eventos append-only da estimativa }
+        "404": { description: Estimativa não encontrada }
+components:
+  schemas:
+    PhotoReference:
+      type: object
+      required: [assetId, sha256, view]
+      properties:
+        assetId: { type: string, format: uuid }
+        sha256: { type: string, pattern: "^[a-fA-F0-9]{64}$" }
+        view: { type: string, enum: [front, side, wide, unknown] }
+    StorageBox:
+      type: object
+      required: [id, label, usableLengthM, usableWidthM, usableHeightM, doorWidthM, doorHeightM, available]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        usableLengthM: { type: number, exclusiveMinimum: 0 }
+        usableWidthM: { type: number, exclusiveMinimum: 0 }
+        usableHeightM: { type: number, exclusiveMinimum: 0 }
+        doorWidthM: { type: number, exclusiveMinimum: 0 }
+        doorHeightM: { type: number, exclusiveMinimum: 0 }
+        available: { type: boolean }
+    DetectedItem:
+      type: object
+      required: [category, quantity, dimensionsM, confidence, stackable, evidence]
+      properties:
+        category: { type: string }
+        quantity: { type: integer, minimum: 0 }
+        dimensionsM:
+          type: object
+          required: [length, width, height]
+          properties:
+            length: { type: number, exclusiveMinimum: 0 }
+            width: { type: number, exclusiveMinimum: 0 }
+            height: { type: number, exclusiveMinimum: 0 }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        stackable: { type: boolean }
+        evidence: { type: string }
+    EstimateResult:
+      type: object
+      required: [estimateId, status, algorithmVersion, totalVolumeM3, estimatedFloorAreaM2, confidence, items, alternatives, warnings]
+      properties:
+        estimateId: { type: string, format: uuid }
+        status: { type: string, enum: [recommended, needs_review, no_fit] }
+        algorithmVersion: { type: string }
+        totalVolumeM3: { type: number }
+        estimatedFloorAreaM2: { type: number }
+        confidence: { type: string, enum: [low, medium, high] }
+        items: { type: array, items: { $ref: "#/components/schemas/DetectedItem" } }
+        alternatives: { type: array, items: { $ref: "#/components/schemas/StorageBox" } }
+        warnings: { type: array, items: { type: string } }

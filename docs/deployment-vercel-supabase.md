@@ -1,0 +1,23 @@
+# Deploy no Vercel com Supabase
+
+## Preparar Supabase
+
+1. Em **Project Settings → Database → Connection string**, escolha o **Transaction pooler** (porta `6543`) e configure a URL como `DATABASE_URL`, incluindo `sslmode=require`.
+2. Execute `apps/api/migrations/001_init.sql` no SQL Editor.
+3. Crie um bucket privado chamado `estimate-photos`. Restrinja os tipos a JPEG, PNG e WebP e o tamanho máximo a 4 MB.
+4. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY`. A chave service role fica somente no ambiente server-side da Vercel; nunca a exponha ao portal.
+
+## Preparar Vercel
+
+1. Importe `Teknologj1/storage` e mantenha a raiz do projeto na raiz do repositório.
+2. Adicione as variáveis descritas em `apps/api/.env.example` nos ambientes desejados. O modo inicial é `VISION_PROVIDER=demo`; a análise OpenAI exige `OPENAI_API_KEY` e configuração explícita.
+3. Gere um `CRON_SECRET` longo e aleatório. O cron horário chama a limpeza de fotos expiradas.
+4. O build publica `apps/portal/dist`; chamadas `/api/*` passam pelo handler Fastify em `api/[...path].ts`.
+
+## Limites e segurança antes de produção
+
+- O adapter Supabase exige que o bucket já exista e seja privado. Fotos ficam no bucket; o banco guarda hashes e chaves de objeto.
+- O portal ainda usa `demo-tenant` e não tem autenticação nem autorização por cliente. Não habilite tráfego público real até implementar autenticação, isolamento por empresa, limites de uso e revisão do catálogo.
+- O limite por imagem no handler Vercel é 4 MB. Vídeos são reduzidos a quadros no navegador antes do upload.
+- A limpeza remove arquivos cuja expiração de 24 horas venceu; configure `CRON_SECRET` na Vercel para autorizar a chamada do cron.
+- O adaptador de visão padrão é demonstrativo; a análise não é medição calibrada.
