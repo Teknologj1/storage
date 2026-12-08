@@ -42,7 +42,7 @@ Para habilitar o adaptador OpenAI, configure VISION_PROVIDER=openai e OPENAI_API
 
 O fluxo de upload e persistência está estruturado, e o adaptador OpenAI é opcional. O modo padrão é demonstrativo e retorna itens fixos. O adaptador visual não é uma medição validada; recomendações precisam ser avaliadas com inventários medidos antes de uso comercial.
 
-A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; a configuração Vercel inclui cron horário para apagar fotos vencidas. O produto ainda não implementa login nem autorização forte por tenant e não deve receber tráfego público real.
+A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. O produto ainda não implementa login nem autorização forte por tenant e não deve receber tráfego público real.
 
 ## Precisão e calibração
 
