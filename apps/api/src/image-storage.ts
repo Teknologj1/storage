@@ -31,7 +31,7 @@ export class SupabaseImageStorage implements ImageStorage {
     const assetId = randomUUID();
     const storagePath = objectKey(tenantId, assetId, mimeType);
     const response = await fetch(this.objectUrl(storagePath), {
-      method: "POST", headers: { ...this.headers, "content-type": mimeType, "x-upsert": "false" }, body: bytes,
+      method: "POST", headers: { ...this.headers, "content-type": mimeType, "x-upsert": "false" }, body: new Uint8Array(bytes),
     });
     if (!response.ok) throw new Error(`supabase_storage_upload_failed_${response.status}`);
     return { assetId, tenantId, sha256: createHash("sha256").update(bytes).digest("hex"), mimeType, byteSize: bytes.byteLength, storagePath };
