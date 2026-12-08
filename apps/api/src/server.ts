@@ -185,7 +185,10 @@ app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/api/v1/e
   const analysis = { ...record.analysis, items };
   const boxes = await store.getBoxes(record.tenantId);
   const calculated = recommendBox(request.params.id, analysis, boxes);
-  const result: EstimateResult = { ...calculated, createdAt: record.result.createdAt };
+  const result: EstimateResult = {
+    ...calculated,
+    ...(record.result.createdAt ? { createdAt: record.result.createdAt } : {}),
+  };
   await store.updateEstimate(request.params.id, analysis, result);
   await appendAudit({
     estimateId: request.params.id, tenantId: record.tenantId, type: "inventory.reviewed", actor: "customer",
