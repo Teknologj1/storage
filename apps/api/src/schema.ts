@@ -50,6 +50,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('estimates') AND attname = 'customer_session_id' AND NOT attisdropped) THEN
     ALTER TABLE estimates ADD COLUMN customer_session_id uuid;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenant_members') AND attname = 'user_id' AND NOT attisdropped) THEN
+    ALTER TABLE tenant_members ADD COLUMN user_id text;
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
   FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events'] LOOP

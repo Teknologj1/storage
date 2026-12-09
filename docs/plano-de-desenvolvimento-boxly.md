@@ -42,8 +42,9 @@ Já existem:
 - Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
 - Interface e mensagens da API em português; aba do navegador com o nome Boxly e ícone próprio.
-- Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e donos definidos por `OWNER_EMAILS`.
-- Página inicial com menu para cliente (**Estimar meu espaço**) e equipe (**Área da equipe**).
+- Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e primeiros donos definidos por `OWNER_EMAILS`.
+- Menu **Equipe** para donos: cadastro com senha temporária, papéis, nova senha e remoção; troca de senha obrigatória no primeiro acesso.
+- Site com três endereços: `/` (página de apresentação para clientes), `/estimar/` (estimativa do cliente) e `/equipe/` (área da equipe).
 - Página pública do cliente (`/estimar/`, ou `/estimar/?empresa=<operação>` para outras operações) com sessão de atendimento de 24 horas.
 - Limites de uso no PostgreSQL (login, sessões, imagens, estimativas e cota diária por operação) e RLS ligado em todas as tabelas.
 
@@ -111,7 +112,7 @@ As variáveis abaixo são nomes de configuração. Os valores secretos devem per
 - `SUPABASE_URL`, `SUPABASE_SECRET_KEY`: acesso server-side ao projeto e ao bucket privado.
 - `SUPABASE_STORAGE_BUCKET`: nome do bucket.
 - `SUPABASE_PUBLISHABLE_KEY` (opcional): chave pública usada no login; sem ela, a API usa a secret key.
-- `OWNER_EMAILS`: e-mails da equipe com acesso de dono à operação principal.
+- `OWNER_EMAILS`: primeiros donos da operação principal (o restante da equipe é cadastrado pelo menu Equipe).
 - `DAILY_ESTIMATE_LIMIT` (opcional): estimativas por operação em 24 horas (padrão 200).
 - `LOCAL_AUTH_PASSWORD`: apenas no desenvolvimento local sem Supabase.
 - `VISION_PROVIDER`: `demo` ou `openai`.
@@ -142,9 +143,11 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 - [x] Aplicar autorização tenant-scoped em catálogo, imagens, estimativas e auditoria.
 - [x] Adicionar rate limiting, limites de uso e proteção contra abuso de upload.
 - [x] Ligar RLS nas tabelas para fechar a Data API do Supabase.
-- [ ] Gerir a equipe pelo portal: convidar, definir papel (dono/operador) e remover acesso.
-- [ ] Recuperação de senha pelo portal.
-- [ ] Definir consentimento, retenção e exclusão para fotos e quadros de vídeo, incluindo exclusão imediata pelo cliente.
+- [x] Gerir a equipe pelo portal: cadastrar por e-mail com senha temporária, definir papel (dono/operador), gerar nova senha e remover acesso.
+- [x] Troca de senha obrigatória no primeiro acesso e **Minha conta → Alterar senha** para todos.
+- [ ] Configurar envio de e-mail próprio (SMTP) no Supabase. É pré-requisito da recuperação de senha da equipe e do código de acesso do cliente (Fase 3).
+- [ ] Recuperação de senha por e-mail, sem depender de um dono.
+- [ ] Definir consentimento, retenção e exclusão para fotos e quadros de vídeo, incluindo exclusão imediata pelo cliente. Incluir o prazo de guarda das fotos de estimativas com cotação solicitada (hoje todas são excluídas em 24 horas) e dos dados de contato do cliente (Fase 3).
 - [ ] Revisar CORS, segredos, logs e política de privacidade; publicar a política na página do cliente.
 - [ ] Permitir renomear a operação e criar novas operações pelo portal.
 
@@ -163,6 +166,17 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 
 ### Fase 3 — validar o fluxo comercial
 
+Solicitação de cotação e área do cliente (decidido em 9 de dezembro de 2026):
+
+- Depois da estimativa, botão **Solicitar cotação**. A estimativa continua sem cadastro; o cliente só se identifica nesse momento.
+- Identificação por **código enviado ao e-mail**, sem senha (Supabase Auth OTP; depende do SMTP da Fase 1). O cliente informa nome, WhatsApp e e-mail. Contas de clientes ficam separadas das contas da equipe.
+- Cada solicitação recebe um **código da consulta** curto (por exemplo `BX-7K3Q`).
+- O botão registra a solicitação no painel, numa fila **Cotações solicitadas** com o código, a estimativa revisada, as fotos e o contato, e abre o **WhatsApp da empresa** com uma mensagem pronta contendo o código. O número do WhatsApp é cadastrado no painel, por operação.
+- A equipe busca pelo código, confere a estimativa e as fotos e marca a situação: nova, em atendimento, cotação enviada, fechada ou perdida.
+- **Minha área** do cliente: entrar com o código do e-mail, ver as próprias solicitações com a situação, as estimativas anteriores e fazer uma nova.
+
+Demais itens:
+
 - Melhorar catálogo por unidade: dimensões, restrições, disponibilidade e regras operacionais.
 - Adicionar relatório de conversão do fluxo até contato/reserva, sem registrar dados desnecessários.
 - Testar com uma operação piloto e acompanhar erros, abandono e tempo de atendimento.
@@ -179,11 +193,22 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 
 **Pronto quando:** uma empresa integra o fluxo sem compartilhar credenciais de operador e consegue testar em sandbox.
 
+### Fase 5 — acompanhamento do box pelo cliente
+
+- Ligar a locação ao cadastro do cliente: box contratado, datas e situação, desde a estimativa e a cotação que deram origem a ela.
+- Mostrar em **Minha área** o histórico do box: cada visita e cada abertura, com data e hora.
+- Receber os eventos de acesso do sistema de controle de acesso ou fechadura da unidade (integração da Fase 4) e guardá-los por cliente e box.
+- Definir prazo de guarda e quem vê os registros de acesso, que são dados pessoais.
+
+**Pronto quando:** o cliente acompanha num só lugar a estimativa, a cotação, a locação e o histórico de acessos ao próprio box.
+
 ## 9. Decisões e itens fora do escopo atual
 
 - O modelo permanece independente; não há conexão ativa com sistemas de terceiros.
 - O portal/API ainda não devem ser usados com dados reais até autenticação e autorização por tenant estarem prontas.
 - A IA fornece estimativas visuais, não medições certificadas.
+- Cliente: identificação por código no e-mail (sem senha), pedida só ao solicitar cotação; a estimativa continua sem cadastro. Decidido em 9 de dezembro de 2026; implementação na Fase 3.
+- Solicitação de cotação: registra na fila do painel e abre o WhatsApp da empresa com o código da consulta. Implementação na Fase 3.
 - O vídeo é convertido em quadros no cliente; análise direta de vídeo no backend não está no escopo atual.
 - A escolha final do provedor visual, modelo e preço por análise depende de avaliação de qualidade, custo e privacidade.
 

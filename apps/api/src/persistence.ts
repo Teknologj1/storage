@@ -8,6 +8,7 @@ export interface ImageAssetRecord {
   customerSessionId?: string | null;
 }
 export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator" }
+export interface TeamMember { email: string; role: Membership["role"]; userId: string | undefined; createdAt: string }
 export interface EstimateRecord { tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult }
 const ASSET_COLUMNS = "id,tenant_id,sha256,mime_type,byte_size,storage_path,customer_session_id";
 const toAsset = (row: Record<string, any>): ImageAssetRecord => ({
@@ -61,6 +62,35 @@ export class PostgresStore implements AuditRepository {
       [email],
     );
     return r.rows.map((row) => ({ tenantId: row.tenant_id, tenantName: row.name, role: row.role }));
+  }
+
+  // Team of an operation (Equipe menu).
+  async listMembers(tenantId: string): Promise<TeamMember[]> {
+    const r = await this.pool.query("SELECT email, role, user_id, created_at FROM tenant_members WHERE tenant_id=$1 ORDER BY role DESC, created_at, email", [tenantId]);
+    return r.rows.map(toMember);
+  }
+  async getMember(tenantId: string, email: string): Promise<TeamMember | undefined> {
+    const r = await this.pool.query("SELECT email, role, user_id, created_at FROM tenant_members WHERE tenant_id=$1 AND email=$2", [tenantId, email]);
+    return r.rows[0] ? toMember(r.rows[0]) : undefined;
+  }
+  /** False when the e-mail is already in the team. */
+  async addMember(tenantId: string, email: string, role: Membership["role"], userId: string | undefined): Promise<boolean> {
+    const r = await this.pool.query("INSERT INTO tenant_members(tenant_id,email,role,user_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", [tenantId, email, role, userId ?? null]);
+    return (r.rowCount ?? 0) > 0;
+  }
+  async setMemberRole(tenantId: string, email: string, role: Membership["role"]): Promise<void> {
+    await this.pool.query("UPDATE tenant_members SET role=$3 WHERE tenant_id=$1 AND email=$2", [tenantId, email, role]);
+  }
+  async removeMember(tenantId: string, email: string): Promise<void> {
+    await this.pool.query("DELETE FROM tenant_members WHERE tenant_id=$1 AND email=$2", [tenantId, email]);
+  }
+  async countOwners(tenantId: string): Promise<number> {
+    const r = await this.pool.query("SELECT count(*)::int AS n FROM tenant_members WHERE tenant_id=$1 AND role='owner'", [tenantId]);
+    return r.rows[0].n;
+  }
+  /** Remembers the Auth account behind an e-mail (needed to reset its password). */
+  async linkUserId(email: string, userId: string): Promise<void> {
+    await this.pool.query("UPDATE tenant_members SET user_id=$2 WHERE email=$1 AND user_id IS DISTINCT FROM $2", [email, userId]);
   }
 
   // Customer sessions (public estimate page). Only the SHA-256 of the cookie token is stored.
@@ -165,4 +195,8 @@ export class PostgresStore implements AuditRepository {
       type: row.event_type, occurredAt: new Date(row.occurred_at).toISOString(), actor: row.actor, payload: row.payload,
     })) as AuditEvent[];
   }
+}
+
+function toMember(row: { email: string; role: Membership["role"]; user_id: string | null; created_at: Date }): TeamMember {
+  return { email: row.email, role: row.role, userId: row.user_id ?? undefined, createdAt: new Date(row.created_at).toISOString() };
 }
