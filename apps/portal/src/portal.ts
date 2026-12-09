@@ -532,13 +532,32 @@ function showWhatsappNote(): void {
     note.append("Peça a um dono para cadastrar em Operação.");
   }
 }
+// Fills the form from tenantInfo, but never over a field the owner has already started editing:
+// the refresh below can arrive after they began typing.
+function fillOperation(): void {
+  if (!tenantInfo) return;
+  const values: Array<[string, string]> = [
+    ["#opName", tenantInfo.name],
+    ["#opWhatsapp", tenantInfo.whatsapp ? phone(tenantInfo.whatsapp) : ""],
+  ];
+  for (const [selector, value] of values) {
+    const input = $(selector) as HTMLInputElement;
+    if (input.dataset.edited !== "1") input.value = value;
+  }
+}
+function clearOperationEdits(): void {
+  for (const selector of ["#opName", "#opWhatsapp"]) delete ($(selector) as HTMLInputElement).dataset.edited;
+}
 async function loadOperation(): Promise<void> {
   formMessage("#operationMsg", "");
+  clearOperationEdits();
+  fillOperation();
   await loadTenantInfo();
-  if (!tenantInfo) return;
-  ($("#opName") as HTMLInputElement).value = tenantInfo.name;
-  ($("#opWhatsapp") as HTMLInputElement).value = tenantInfo.whatsapp ? phone(tenantInfo.whatsapp) : "";
+  fillOperation();
 }
+$("#operationForm").addEventListener("input", (event) => {
+  (event.target as HTMLInputElement).dataset.edited = "1";
+});
 $("#operationForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = (event.currentTarget as HTMLFormElement).querySelector("button") as HTMLButtonElement;
@@ -548,7 +567,8 @@ $("#operationForm").addEventListener("submit", async (event) => {
       method: "PUT", headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: ($("#opName") as HTMLInputElement).value, whatsapp: ($("#opWhatsapp") as HTMLInputElement).value }),
     });
-    ($("#opWhatsapp") as HTMLInputElement).value = tenantInfo!.whatsapp ? phone(tenantInfo!.whatsapp) : "";
+    clearOperationEdits();
+    fillOperation();
     $("#tenantName").textContent = tenantInfo!.name;
     if (current) current.tenant.name = tenantInfo!.name;
     showWhatsappNote();
