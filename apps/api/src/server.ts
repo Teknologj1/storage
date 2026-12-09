@@ -269,8 +269,10 @@ function requestedTenant(request: FastifyRequest): string | undefined {
   return undefined;
 }
 
-const noAccessMessage = (email: string) =>
-  `O usuário ${email} ainda não tem acesso a nenhuma operação. Peça ao responsável para incluir este e-mail (OWNER_EMAILS).`;
+/** Says whether OWNER_EMAILS is missing on the server or only lacks this e-mail; the login itself worked. */
+const noAccessMessage = (email: string) => ownerEmails().length === 0
+  ? `Senha correta, mas a variável OWNER_EMAILS não está configurada no servidor. Cadastre ${email} em OWNER_EMAILS na Vercel e faça Redeploy.`
+  : `Senha correta, mas ${email} ainda não tem acesso a nenhuma operação. Inclua este e-mail em OWNER_EMAILS na Vercel e faça Redeploy.`;
 
 export const operator: Resolver = async (request, reply) => {
   const cookies = parseCookies(request.headers.cookie);
@@ -363,9 +365,11 @@ app.get("/api/internal/cleanup", async (request, reply) => {
 // ---------------------------------------------------------------------------
 // Operator login (Supabase Auth through the API; tokens stay in HttpOnly cookies)
 const LOGIN_LIMIT_MESSAGE = "Muitas tentativas de login. Aguarde 15 minutos e tente novamente.";
+/** Customer page address for an operation; the main operation also answers at plain /estimar/. */
+const customerPath = (tenantId: string) => tenantId === DEMO_TENANT ? "/estimar/" : `/estimar/?empresa=${encodeURIComponent(tenantId)}`;
 const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => ({
   user: { email: user.email },
-  tenant: { id: current.tenantId, name: current.tenantName, role: current.role },
+  tenant: { id: current.tenantId, name: current.tenantName, role: current.role, customerPath: customerPath(current.tenantId) },
   tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role })),
 });
 
@@ -406,9 +410,10 @@ app.get("/api/v1/auth/session", async (request, reply) => {
 });
 
 // ---------------------------------------------------------------------------
-// Customer session for the public estimate page (/estimar/?empresa=<tenant>)
+// Customer session for the public estimate page: /estimar/ (main operation) or /estimar/?empresa=<tenant>
 app.post<{ Body: { tenantId?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
-  const tenantId = tenantFrom(request.body?.tenantId);
+  const requested = request.body?.tenantId;
+  const tenantId = requested === undefined || requested === null || requested === "" ? DEMO_TENANT : tenantFrom(requested);
   if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Link de atendimento inválido." });
   const { store } = await getServices();
   const tenant = await store.getTenant(tenantId);

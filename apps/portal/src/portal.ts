@@ -98,7 +98,7 @@ document.addEventListener("space-estimate-created", async () => {
 
 // ---------------------------------------------------------------------------
 // Session
-interface SessionInfo { user: { email: string }; tenant: { id: string; name: string; role: string } }
+interface SessionInfo { user: { email: string }; tenant: { id: string; name: string; role: string; customerPath?: string } }
 
 function showLogin(message?: string): void {
   tenantId = "";
@@ -106,18 +106,24 @@ function showLogin(message?: string): void {
   const error = $("#loginError");
   error.hidden = !message;
   error.textContent = message ?? "";
-  document.title = "Entrar · Boxly";
-  ($("#loginEmail") as HTMLInputElement).focus();
+  document.title = "Início · Boxly";
+  // The landing page shows the customer option first; jump to the form only when asked or after an error.
+  if (message || location.hash === "#entrar") ($("#loginEmail") as HTMLInputElement).focus();
 }
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#entrar" && document.body.classList.contains("signed-out")) ($("#loginEmail") as HTMLInputElement).focus();
+});
 function applySession(session: SessionInfo): void {
   tenantId = session.tenant.id;
   document.body.classList.remove("signed-out");
   $("#who").textContent = session.user.email;
   $("#tenantName").textContent = session.tenant.name;
   document.querySelector("space-estimator")?.setAttribute("tenant-id", tenantId);
-  const link = location.origin + "/estimar/?empresa=" + encodeURIComponent(tenantId);
+  const link = location.origin + (session.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId));
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
+  $("#customerNav").setAttribute("href", link);
+  if (location.hash === "#entrar") history.replaceState(null, "", location.pathname);
   go("home");
 }
 $("#loginForm").addEventListener("submit", async (event) => {

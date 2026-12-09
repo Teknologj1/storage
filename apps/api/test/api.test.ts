@@ -1,7 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { describeDatabaseError, postgresPoolConfig } from "../src/config.js";
+import { describeDatabaseError, ownerEmails, postgresPoolConfig } from "../src/config.js";
 import { SCHEMA_SQL } from "../src/schema.js";
 import { app, normalizeApiPath } from "../src/server.js";
 
@@ -90,4 +90,14 @@ test("operator data and customer flows need a session; health and metadata stay 
   const logout = await app.inject({ method: "POST", url: "/api/v1/auth/logout" });
   assert.equal(logout.statusCode, 200);
   assert.ok(([] as string[]).concat(logout.headers["set-cookie"] ?? []).every((cookie) => cookie.includes("Max-Age=0")));
+});
+
+test("OWNER_EMAILS accepts commas, spaces, quotes and mixed case", () => {
+  const previous = process.env.OWNER_EMAILS;
+  process.env.OWNER_EMAILS = ' "Contato@Empresa.com.br", <ana@empresa.com.br>; joao@empresa.com.br nao-e-email ';
+  try {
+    assert.deepEqual(ownerEmails(), ["contato@empresa.com.br", "ana@empresa.com.br", "joao@empresa.com.br"]);
+  } finally {
+    if (previous === undefined) delete process.env.OWNER_EMAILS; else process.env.OWNER_EMAILS = previous;
+  }
 });

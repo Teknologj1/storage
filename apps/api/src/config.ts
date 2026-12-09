@@ -45,7 +45,10 @@ export function configPresence(): Record<string, boolean | string> {
 
 /** E-mails that own the default operation (OWNER_EMAILS, separated by commas). */
 export function ownerEmails(): string[] {
-  return [...new Set((readEnv(ENV.ownerEmails) ?? "").split(/[,;\s]+/).map((email) => email.trim().toLowerCase()).filter((email) => email.includes("@")))];
+  // Tolerates quotes or <angle brackets> pasted together with the value.
+  return [...new Set((readEnv(ENV.ownerEmails) ?? "").split(/[,;\s]+/)
+    .map((email) => email.replace(/^["'<]+|["'>]+$/g, "").trim().toLowerCase())
+    .filter((email) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)))];
 }
 
 /** A configuration or dependency problem that keeps the API from serving data. Messages are safe to show to the operator. */

@@ -163,7 +163,7 @@ paths:
         "404": { description: Estimativa não encontrada nesta operação }
   /public/v1/sessions:
     post:
-      summary: Abrir atendimento na página pública (/estimar/?empresa=<operação>)
+      summary: Abrir atendimento na página pública (/estimar/ ou /estimar/?empresa=<operação>)
       description: Grava o cookie `boxly_cs` (HttpOnly, 24 horas). Se o navegador já tem uma sessão válida da mesma operação, ela é mantida. Limite de 30 novas sessões por hora por endereço.
       security: []
       requestBody:
@@ -172,9 +172,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [tenantId]
               properties:
-                tenantId: { type: string }
+                tenantId: { type: string, description: "Sem ele, abre a operação principal" }
       responses:
         "200": { description: Sessão existente mantida }
         "201": { description: Sessão aberta }

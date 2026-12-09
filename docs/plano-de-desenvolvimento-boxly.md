@@ -43,7 +43,8 @@ Já existem:
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
 - Interface e mensagens da API em português; aba do navegador com o nome Boxly e ícone próprio.
 - Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e donos definidos por `OWNER_EMAILS`.
-- Página pública do cliente (`/estimar/?empresa=<operação>`) com sessão de atendimento de 24 horas.
+- Página inicial com menu para cliente (**Estimar meu espaço**) e equipe (**Área da equipe**).
+- Página pública do cliente (`/estimar/`, ou `/estimar/?empresa=<operação>` para outras operações) com sessão de atendimento de 24 horas.
 - Limites de uso no PostgreSQL (login, sessões, imagens, estimativas e cota diária por operação) e RLS ligado em todas as tabelas.
 
 A implantação da API foi revisada em 9 de dezembro de 2026. Três falhas impediam a API de funcionar na Vercel:

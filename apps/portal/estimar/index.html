@@ -16,6 +16,10 @@ header{background:#fff;border-bottom:1px solid var(--line);padding:14px clamp(18
 .brand{font-weight:800;font-size:17px;display:flex;gap:10px;align-items:center}
 .logo{background:var(--green);color:#d8f379;width:30px;height:30px;border-radius:9px;display:grid;place-items:center}
 .tenant{color:var(--muted);font-size:13px;text-align:right}
+.brand{color:var(--ink);text-decoration:none}
+.headright{display:flex;align-items:center;gap:14px}
+.teamlink{color:var(--green);font-size:13px;font-weight:700;text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:8px 10px;white-space:nowrap}
+@media(max-width:560px){.tenant{display:none}}
 main{width:min(100%,760px);margin:0 auto;padding:clamp(26px,5vw,56px) clamp(18px,4vw,32px) 120px}
 .eyebrow{font-size:11px;color:var(--green);letter-spacing:1.6px;text-transform:uppercase;font-weight:800}
 h1{font-size:clamp(30px,5vw,42px);letter-spacing:-1px;line-height:1.1;margin:10px 0 12px}
@@ -30,7 +34,7 @@ h1{font-size:clamp(30px,5vw,42px);letter-spacing:-1px;line-height:1.1;margin:10p
 </style>
 </head>
 <body>
-<header><div class="brand"><span class="logo">B</span> Boxly</div><div class="tenant">Atendimento de<br><strong id="tenantName">—</strong></div></header>
+<header><a class="brand" href="/"><span class="logo">B</span> Boxly</a><div class="headright"><div class="tenant">Atendimento de<br><strong id="tenantName">—</strong></div><a class="teamlink" href="/#entrar">Área da equipe</a></div></header>
 <main>
 <div class="eyebrow">Estimativa de espaço</div>
 <h1>Descubra o box ideal<br>para as suas coisas.</h1>

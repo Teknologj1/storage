@@ -93,7 +93,7 @@ test("operator login: wrong password is refused; the session lives in HttpOnly c
 
   const ok = await login(OWNER);
   assert.equal(ok.statusCode, 200, ok.body);
-  assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner" });
+  assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner", customerPath: "/estimar/" });
   const setCookie = ([] as string[]).concat(ok.headers["set-cookie"] ?? []);
   assert.equal(setCookie.length, 2);
   for (const cookie of setCookie) assert.match(cookie, /; Path=\/api; Max-Age=\d+; HttpOnly; SameSite=Lax/);
@@ -115,6 +115,7 @@ test("a signed-in user without an operation is refused at login", { skip }, asyn
   const response = await login("sem-acesso@boxly.test");
   assert.equal(response.statusCode, 403);
   assert.equal(response.json().error, "no_tenant_access");
+  assert.match(response.json().message, /^Senha correta, mas sem-acesso@boxly\.test ainda não tem acesso/);
   assert.equal(response.headers["set-cookie"], undefined);
 });
 
@@ -153,6 +154,10 @@ test("each operator sees only their own operation's catalog, estimates and audit
 
 test("customer page: a session per visitor, limited to its own estimates", { skip }, async () => {
   assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "nao-existe" } })).statusCode, 404);
+  // Plain /estimar/ (no ?empresa=) opens the main operation.
+  const main = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {} });
+  assert.equal(main.statusCode, 201);
+  assert.equal(main.json().tenant.id, "demo-tenant");
   const opened = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "demo-tenant" } });
   assert.equal(opened.statusCode, 201, opened.body);
   assert.equal(opened.json().tenant.name, "Operação de demonstração");
@@ -245,5 +250,5 @@ test("the cron cleanup also removes expired customer sessions and old rate-limit
   const body = response.json();
   assert.ok(body.deleted >= 4);
   assert.equal(body.failed, 0);
-  assert.ok(body.sessions >= 2);
+  assert.ok(body.sessions >= 3);
 });
