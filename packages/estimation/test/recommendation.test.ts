@@ -32,3 +32,15 @@ test("low confidence keeps the result in review; nothing fitting returns no_fit"
   assert.equal(tooBig.status, "no_fit");
   assert.equal(tooBig.recommendation, undefined);
 });
+
+test("area and volume of items and boxes", async () => {
+  const { boxFloorAreaM2, boxVolumeM3, estimateSpace, itemVolumeM3 } = await import("../src/index.js");
+  const box = { id: "m", label: "Box M", usableLengthM: 2, usableWidthM: 3, usableHeightM: 2.5, doorWidthM: 1.2, doorHeightM: 2, available: true };
+  assert.equal(boxFloorAreaM2(box), 6);
+  assert.equal(boxVolumeM3(box), 15);
+  const item = { category: "box", quantity: 4, dimensionsM: { length: 0.5, width: 0.5, height: 0.4 }, confidence: 0.9, stackable: true, evidence: "" };
+  assert.ok(Math.abs(itemVolumeM3(item) - 0.4) < 1e-9);
+  const space = estimateSpace([item]);
+  assert.ok(Math.abs(space.totalVolumeM3 - 0.4) < 1e-9);
+  assert.ok(Math.abs(space.estimatedFloorAreaM2 - 1 / 0.68) < 1e-9);
+});

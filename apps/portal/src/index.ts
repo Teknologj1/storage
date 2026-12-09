@@ -1,4 +1,4 @@
-import { categoryLabel, confidenceLabel, formatNumber, statusLabel } from "@espaco/estimation";
+import { boxFloorAreaM2, boxVolumeM3, categoryLabel, confidenceLabel, estimateSpace, formatNumber, itemVolumeM3, statusLabel } from "@espaco/estimation";
 async function videoToFrames(file: File): Promise<Blob[]> {
  const url=URL.createObjectURL(file);const video=document.createElement("video");video.muted=true;video.playsInline=true;try{await new Promise<void>((resolve,reject)=>{video.onloadedmetadata=()=>resolve();video.onerror=()=>reject(new Error("Este formato de vídeo não pôde ser lido neste navegador."));video.src=url});if(!Number.isFinite(video.duration)||video.duration>60)throw new Error("Use vídeos de até 60 segundos.");const count=Math.min(8,Math.max(2,Math.ceil(video.duration/5)));const canvas=document.createElement("canvas");const scale=Math.min(1,1280/video.videoWidth);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);const frames:Blob[]=[];for(let i=0;i<count;i++){const time=video.duration*(i+1)/(count+1);await new Promise<void>((resolve,reject)=>{video.onseeked=()=>resolve();video.onerror=()=>reject(new Error("Falha ao percorrer o vídeo."));video.currentTime=time});const context=canvas.getContext("2d");if(!context)throw new Error("Não foi possível ler quadros do vídeo.");context.drawImage(video,0,0,canvas.width,canvas.height);frames.push(await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Falha ao gerar quadro.")),"image/jpeg",0.86)))}return frames}finally{URL.revokeObjectURL(url);video.removeAttribute("src");video.load()}}
 const UPLOAD_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -32,6 +32,58 @@ async function readJson(response: Response): Promise<any> {
  * <space-estimator api-base="https://app.example.com/api" tenant-id="public-tenant-id"></space-estimator>
  * Never put provider secrets in page markup. The server must enforce origin allowlists and quotas.
  */
+const m = (value: number) => Number(value).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+/** Items next to the recommended box (or the closest boxes): floor area and volume of each. */
+function spaceComparison(result: any): HTMLElement {
+  const wrap = document.createElement("div");
+  const table = document.createElement("table");
+  table.className = "compare";
+  const row = (name: string, detail: string, area: number, volume: number, strong = false) => {
+    const tr = document.createElement("tr");
+    const cells = [name, formatNumber(area) + " m²", formatNumber(volume) + " m³"];
+    cells.forEach((text, i) => {
+      const td = document.createElement("td");
+      const value = strong && i > 0 ? document.createElement("strong") : document.createTextNode(text);
+      if (value instanceof HTMLElement) { value.textContent = text; value.style.fontSize = "14px"; }
+      td.append(value);
+      if (i === 0 && detail) { const small = document.createElement("small"); small.textContent = detail; td.append(small); }
+      tr.append(td);
+    });
+    return tr;
+  };
+  const head = document.createElement("thead");
+  head.innerHTML = "<tr><th></th><th>Área</th><th>Volume</th></tr>";
+  const body = document.createElement("tbody");
+  body.append(row("Seus itens", "área de piso necessária", result.estimatedFloorAreaM2, result.totalVolumeM3, true));
+  const boxes: any[] = result.recommendation ? [result.recommendation.box] : (result.alternatives ?? []);
+  for (const box of boxes) {
+    body.append(row(box.label, m(box.usableLengthM) + " × " + m(box.usableWidthM) + " × " + m(box.usableHeightM) + " m", boxFloorAreaM2(box), boxVolumeM3(box)));
+  }
+  table.append(head, body);
+  wrap.append(table);
+  if (result.recommendation) {
+    const box = result.recommendation.box;
+    const used = Math.min(100, Math.round(result.estimatedFloorAreaM2 / boxFloorAreaM2(box) * 100));
+    const meter = document.createElement("div");
+    meter.className = "meter";
+    meter.setAttribute("role", "img");
+    meter.setAttribute("aria-label", "Ocupação do piso: " + used + "%");
+    const bar = document.createElement("i");
+    bar.style.width = used + "%";
+    meter.append(bar);
+    const caption = document.createElement("div");
+    caption.className = "muted";
+    caption.textContent = "Seus itens ocupam cerca de " + used + "% do piso deste box · sobram cerca de " + formatNumber(Math.max(0, boxVolumeM3(box) - result.totalVolumeM3)) + " m³ de volume.";
+    wrap.append(meter, caption);
+  } else if (boxes.length) {
+    const caption = document.createElement("div");
+    caption.className = "muted";
+    caption.textContent = "Nenhum box disponível comporta todos os itens. Acima, os boxes disponíveis para comparar.";
+    wrap.append(caption);
+  }
+  return wrap;
+}
+
 class SpaceEstimatorElement extends HTMLElement {
   private readonly root: ShadowRoot;
   constructor() {
@@ -52,6 +104,10 @@ class SpaceEstimatorElement extends HTMLElement {
       '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.consentline{display:block;margin:10px 0 14px}' +
       '.primary{border:0;border-radius:8px;padding:10px 13px;background:#185c46;color:white;font-weight:700;cursor:pointer}.notice{margin:12px 0;padding:10px;border-radius:8px;background:#fff6e9;color:#76542e;font-size:12px}' +
       '.resultbox{margin:12px 0;padding:15px;border-radius:12px;background:#edf5ee}.resultbox strong{font-size:20px}.line{padding:5px 0}' +
+      '.itemvol{font-size:12px;color:#185c46;font-weight:700;min-width:64px}.totals{position:sticky;bottom:0;margin:10px 0;padding:10px 12px;border-radius:10px;background:#185c46;color:#fff;font-weight:700;font-size:13px}' +
+      '.compare{width:100%;border-collapse:collapse;margin:10px 0 6px;font-size:13px;background:#fff;border-radius:10px;overflow:hidden}.compare th,.compare td{padding:8px 10px;text-align:right;border-bottom:1px solid #e4eae5}.compare th:first-child,.compare td:first-child{text-align:left}.compare td:not(:first-child),.compare th{white-space:nowrap}.compare td:first-child{width:100%}' +
+      '.compare thead th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#65736d;background:#f6f8f5}.compare tr:last-child td{border-bottom:0}.compare small{display:block;color:#65736d;font-weight:400}' +
+      '.meter{height:8px;border-radius:8px;background:#d5e2d9;overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:#185c46;border-radius:8px}' +
       '</style>' +
       '<button class="launch">Calcular espaço pelos itens</button>' +
       '<section class="panel" aria-label="Estimativa de espaço">' +
@@ -123,6 +179,20 @@ class SpaceEstimatorElement extends HTMLElement {
         legend.textContent = "Em cada item: quantidade, comprimento, largura e altura (em metros).";
         result.append(heading, legend);
         const edits: Array<{ quantity: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement; height: HTMLInputElement }> = [];
+        const itemVolumes: HTMLElement[] = [];
+        const totals = document.createElement("div");
+        totals.className = "totals";
+        totals.setAttribute("aria-live", "polite");
+        const editedItems = () => (data.items ?? []).map((item: any, index: number) => {
+          const edit = edits[index]!;
+          return { ...item, quantity: Number(edit.quantity.value) || 0, dimensionsM: { length: Number(edit.length.value) || 0, width: Number(edit.width.value) || 0, height: Number(edit.height.value) || 0 } };
+        });
+        const refreshTotals = () => {
+          const items = editedItems();
+          items.forEach((item: any, index: number) => { itemVolumes[index]!.textContent = formatNumber(itemVolumeM3(item)) + " m³"; });
+          const space = estimateSpace(items);
+          totals.textContent = "Seus itens: " + formatNumber(space.totalVolumeM3) + " m³ de volume · " + formatNumber(space.estimatedFloorAreaM2) + " m² de área de piso";
+        };
         for (const item of data.items ?? []) {
           const row = document.createElement("div");
           row.className = "line";
@@ -144,9 +214,16 @@ class SpaceEstimatorElement extends HTMLElement {
           const width = makeInput(item.dimensionsM.width, "Largura em metros", "0.01", "0.01");
           const height = makeInput(item.dimensionsM.height, "Altura em metros", "0.01", "0.01");
           edits.push({ quantity, length, width, height });
-          row.append(label, quantity, length, width, height);
+          const volumeLabel = document.createElement("span");
+          volumeLabel.className = "itemvol";
+          volumeLabel.title = "Volume deste item (todas as unidades)";
+          itemVolumes.push(volumeLabel);
+          for (const field of [quantity, length, width, height]) field.addEventListener("input", refreshTotals);
+          row.append(label, quantity, length, width, height, volumeLabel);
           result.append(row);
         }
+        refreshTotals();
+        result.append(totals);
         const confirm = document.createElement("button");
         confirm.className = "primary";
         confirm.textContent = "Confirmar itens e recomendar box";
@@ -154,10 +231,7 @@ class SpaceEstimatorElement extends HTMLElement {
           confirm.disabled = true;
           confirm.textContent = "Recalculando...";
           try {
-            const items = data.items.map((item: any, index: number) => {
-              const edit = edits[index]!;
-              return { ...item, quantity: Number(edit.quantity.value), dimensionsM: { length: Number(edit.length.value), width: Number(edit.width.value), height: Number(edit.height.value) } };
-            });
+            const items = editedItems();
             const reviewed = await fetch(apiBase.replace(/\/$/, "") + "/v1/estimates/" + encodeURIComponent(data.estimateId) + "/review", {
               method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ items }),
             });
@@ -168,13 +242,10 @@ class SpaceEstimatorElement extends HTMLElement {
             card.className = "resultbox";
             const title = document.createElement("strong");
             title.textContent = finalData.recommendation?.box.label ?? "Encaminhar para atendimento";
-            const summary = document.createElement("div");
-            summary.className = "line";
-            summary.textContent = "Volume estimado: " + formatNumber(finalData.totalVolumeM3) + " m³ · Área de piso: " + formatNumber(finalData.estimatedFloorAreaM2) + " m²";
             const confidence = document.createElement("div");
             confidence.className = "line";
             confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
-            card.append(title, summary, confidence);
+            card.append(title, spaceComparison(finalData), confidence);
             result.append(card);
             for (const warning of finalData.warnings ?? []) {
               const note = document.createElement("div");
