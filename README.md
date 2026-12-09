@@ -16,6 +16,8 @@ Requer Node.js 22+, pnpm 10+ e Docker Desktop.
 
 A API fica em http://127.0.0.1:4100. O tenant demo inclui boxes de exemplo. O portal chama `/api`; no modo local, o Vite encaminha essas chamadas para a API.
 
+Verificações: `pnpm typecheck` confere os tipos de todos os pacotes e `pnpm test` roda os testes da API e do cálculo de recomendação.
+
 Para habilitar o adaptador OpenAI, configure VISION_PROVIDER=openai e OPENAI_API_KEY no arquivo apps/api/.env. O nome do modelo é configurável em OPENAI_VISION_MODEL. Nesse modo, as fotos são enviadas ao provedor para análise; obtenha consentimento do cliente e configure as políticas de tratamento antes de usar.
 
 ## Módulos
@@ -25,7 +27,7 @@ Para habilitar o adaptador OpenAI, configure VISION_PROVIDER=openai e OPENAI_API
 - packages/estimation: cálculo determinístico de volume/área e recomendação.
 - packages/vision-provider: interface de provedores, fixture demo e adaptador OpenAI.
 - packages/audit: contrato para trilha auditável.
-- apps/api/migrations/001_init.sql: esquema PostgreSQL.
+- apps/api/src/schema.ts: esquema PostgreSQL aplicado na inicialização; apps/api/migrations/001_init.sql é a cópia para o SQL Editor do Supabase.
 - vercel.json: serviços Vercel separados para API Fastify e portal Vite, com roteamento pelo mesmo domínio.
 - docs/deployment-vercel-supabase.md: configuração do Supabase e da Vercel.
 
@@ -50,4 +52,4 @@ Uma foto comum não fornece escala e profundidade absolutas com segurança. O fl
 
 ## Publicação
 
-O portal e a API podem ser publicados juntos na Vercel como dois serviços no mesmo projeto. A API usa Supabase Postgres (transaction pooler) e um bucket privado do Supabase Storage. Configure os segredos server-side descritos em `apps/api/.env.example` e siga [`docs/deployment-vercel-supabase.md`](docs/deployment-vercel-supabase.md). O envio de código ao GitHub não conecta nem publica automaticamente o projeto Vercel.
+O portal e a API podem ser publicados juntos na Vercel como dois serviços no mesmo projeto. Depois do deploy, `/api/healthz` confirma que a função carrega e `/api/readyz` confirma banco e armazenamento ou diz qual variável corrigir. A API usa Supabase Postgres (transaction pooler) e um bucket privado do Supabase Storage. Configure os segredos server-side descritos em `apps/api/.env.example` e siga [`docs/deployment-vercel-supabase.md`](docs/deployment-vercel-supabase.md). O envio de código ao GitHub não conecta nem publica automaticamente o projeto Vercel.

@@ -5,15 +5,6 @@
       "root": "apps/api",
       "framework": "fastify",
       "entrypoint": "src/index.ts",
-      "buildCommand": "cd ../.. && npx --yes esbuild@0.25.12 apps/api/src/runtime.ts --bundle --packages=bundle --platform=node --format=esm --target=node22 --outfile=apps/api/src/index.mjs",
-      "functions": {
-        "src/index.ts": {
-          "includeFiles": [
-            "src/index.mjs",
-            "migrations/**/*.sql"
-          ]
-        }
-      },
       "installCommand": "cd ../.. && npx --yes pnpm@10.0.0 install --filter @espaco/api... --frozen-lockfile"
     },
     "portal": {

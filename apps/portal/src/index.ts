@@ -1,5 +1,30 @@
 async function videoToFrames(file: File): Promise<Blob[]> {
  const url=URL.createObjectURL(file);const video=document.createElement("video");video.muted=true;video.playsInline=true;try{await new Promise<void>((resolve,reject)=>{video.onloadedmetadata=()=>resolve();video.onerror=()=>reject(new Error("Este formato de vídeo não pôde ser lido neste navegador."));video.src=url});if(!Number.isFinite(video.duration)||video.duration>60)throw new Error("Use vídeos de até 60 segundos.");const count=Math.min(8,Math.max(2,Math.ceil(video.duration/5)));const canvas=document.createElement("canvas");const scale=Math.min(1,1280/video.videoWidth);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);const frames:Blob[]=[];for(let i=0;i<count;i++){const time=video.duration*(i+1)/(count+1);await new Promise<void>((resolve,reject)=>{video.onseeked=()=>resolve();video.onerror=()=>reject(new Error("Falha ao percorrer o vídeo."));video.currentTime=time});const context=canvas.getContext("2d");if(!context)throw new Error("Não foi possível ler quadros do vídeo.");context.drawImage(video,0,0,canvas.width,canvas.height);frames.push(await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Falha ao gerar quadro.")),"image/jpeg",0.86)))}return frames}finally{URL.revokeObjectURL(url);video.removeAttribute("src");video.load()}}
+const UPLOAD_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+// Keeps each upload under the API limit (4 MB on Vercel): large or unsupported images are re-encoded as JPEG.
+const MAX_DIRECT_UPLOAD_BYTES = 3 * 1024 * 1024;
+async function prepareImage(file: File): Promise<Blob> {
+  if (UPLOAD_TYPES.has(file.type) && file.size <= MAX_DIRECT_UPLOAD_BYTES) return file;
+  let bitmap: ImageBitmap;
+  try { bitmap = await createImageBitmap(file); }
+  catch { throw new Error("Não foi possível ler a imagem " + file.name + ". Use JPEG, PNG ou WebP."); }
+  try {
+    const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Não foi possível preparar a imagem " + file.name + ".");
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Falha ao preparar a imagem " + file.name + ".")), "image/jpeg", 0.85));
+  } finally { bitmap.close(); }
+}
+/** Reads a JSON response; a non-JSON body (e.g. a platform error page) becomes a readable error. */
+async function readJson(response: Response): Promise<any> {
+  const text = await response.text();
+  try { return text ? JSON.parse(text) : {}; }
+  catch { return { error: "invalid_response", message: "A API respondeu de forma inesperada (HTTP " + response.status + "). Tente novamente em instantes." }; }
+}
 /**
  * Embed:
  * <script type="module" src="https://cdn.example.com/space-estimator.js"></script>
@@ -58,16 +83,30 @@ class SpaceEstimatorElement extends HTMLElement {
       result.textContent = "Preparando fotos e quadros do vídeo...";
       try {
         const frames: Blob[] = [];
-        for (const file of files) { if (file.type.startsWith("video/")) frames.push(...await videoToFrames(file)); else frames.push(file); if(frames.length>8)throw new Error("Envie no máximo oito fotos/quadros no total."); }
-        if(frames.length<2)throw new Error("O vídeo precisa gerar ao menos dois quadros.");
-        const photos = [];
-        for(let index=0;index<frames.length;index++){const form=new FormData();form.append("file",frames[index],"captura-"+index+".jpg");const upload=await fetch(apiBase.replace(/\/$/, "")+"/v1/uploads?tenantId="+encodeURIComponent(this.getAttribute("tenant-id")!),{method:"POST",body:form});const asset=await upload.json();if(!upload.ok)throw new Error(asset.error||"Não foi possível enviar uma imagem.");photos.push({assetId:asset.assetId,sha256:asset.sha256,view:index%2?"side":"front"})}
+        for (const file of files) {
+          if (file.type.startsWith("video/")) frames.push(...await videoToFrames(file));
+          else frames.push(await prepareImage(file));
+          if (frames.length > 8) throw new Error("Envie no máximo oito fotos/quadros no total.");
+        }
+        if (frames.length < 2) throw new Error("Envie ao menos duas fotos de ângulos diferentes (ou um vídeo).");
+        const photos: Array<{ assetId: string; sha256: string; view: "front" | "side" }> = [];
+        const tenantId = this.getAttribute("tenant-id")!;
+        for (const [index, frame] of frames.entries()) {
+          result.textContent = "Enviando imagem " + (index + 1) + " de " + frames.length + "...";
+          const form = new FormData();
+          form.append("file", frame, "captura-" + index + (frame.type === "image/png" ? ".png" : frame.type === "image/webp" ? ".webp" : ".jpg"));
+          const upload = await fetch(apiBase.replace(/\/$/, "") + "/v1/uploads?tenantId=" + encodeURIComponent(tenantId), { method: "POST", body: form });
+          const asset = await readJson(upload);
+          if (!upload.ok) throw new Error(asset.message || asset.error || "Não foi possível enviar uma imagem.");
+          photos.push({ assetId: asset.assetId, sha256: asset.sha256, view: index % 2 ? "side" : "front" });
+        }
+        result.textContent = "Analisando as imagens...";
         const response = await fetch(apiBase.replace(/\/$/, "") + "/v1/estimates", {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ tenantId: this.getAttribute("tenant-id"), consentAccepted: true, photos }),
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || "A API recusou a estimativa.");
+        const data = await readJson(response);
+        if (!response.ok) throw new Error(data.message || data.error || "A API recusou a estimativa.");
         result.textContent = "";
         const heading = document.createElement("p");
         heading.className = "line";
@@ -105,12 +144,15 @@ class SpaceEstimatorElement extends HTMLElement {
           confirm.disabled = true;
           confirm.textContent = "Recalculando...";
           try {
-            const items = data.items.map((item: any, index: number) => ({ ...item, quantity: Number(edits[index].quantity.value), dimensionsM: { length: Number(edits[index].length.value), width: Number(edits[index].width.value), height: Number(edits[index].height.value) } }));
+            const items = data.items.map((item: any, index: number) => {
+              const edit = edits[index]!;
+              return { ...item, quantity: Number(edit.quantity.value), dimensionsM: { length: Number(edit.length.value), width: Number(edit.width.value), height: Number(edit.height.value) } };
+            });
             const reviewed = await fetch(apiBase.replace(/\/$/, "") + "/v1/estimates/" + encodeURIComponent(data.estimateId) + "/review", {
               method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ items }),
             });
-            const finalData = await reviewed.json();
-            if (!reviewed.ok) throw new Error(finalData.error || "Não foi possível confirmar os itens.");
+            const finalData = await readJson(reviewed);
+            if (!reviewed.ok) throw new Error(finalData.message || finalData.error || "Não foi possível confirmar os itens.");
             result.textContent = "";
             const card = document.createElement("div");
             card.className = "resultbox";

@@ -1,15 +1,27 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.2.0
+  version: 0.3.0
   description: API própria do portal independente. Autenticação por tenant ainda precisa ser implementada antes de exposição pública.
 servers:
-  - url: http://127.0.0.1:4100
+  - url: /api
+    description: Mesmo domínio do portal (Vercel)
+  - url: http://127.0.0.1:4100/api
+    description: Desenvolvimento local
 paths:
   /healthz:
     get:
+      summary: Verifica se a função responde (não acessa o banco)
       responses:
         "200": { description: Serviço disponível }
+  /readyz:
+    get:
+      summary: Verifica banco, armazenamento e configuração
+      description: Informa apenas se cada variável está presente, nunca o valor.
+      responses:
+        "200": { description: Banco e armazenamento prontos }
+        "503":
+          description: Configuração ausente ou dependência indisponível; `error.code` e `error.message` dizem o que corrigir
   /v1/meta:
     get:
       responses:

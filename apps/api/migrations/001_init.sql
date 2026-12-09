@@ -20,3 +20,4 @@ CREATE TABLE IF NOT EXISTS audit_events (
   occurred_at timestamptz NOT NULL, actor text NOT NULL, payload jsonb NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_events_estimate_time_idx ON audit_events(estimate_id, occurred_at);
+CREATE INDEX IF NOT EXISTS image_assets_expires_idx ON image_assets(expires_at);

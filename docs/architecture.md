@@ -7,11 +7,15 @@
 - Vision Provider: contrato substituível; demo e OpenAI são adaptadores.
 - Estimation: cálculo determinístico e seleção de box, sem dependência de IA.
 - Audit: eventos persistentes em PostgreSQL.
-- ImageStorage: arquivos locais temporários com interface substituível.
+- ImageStorage: interface substituível; Supabase Storage privado na Vercel e diretório local no desenvolvimento.
 
 ## Dados e retenção
 
-PostgreSQL guarda tenants, boxes, referências de imagens, estimativas e eventos de auditoria. O armazenamento de imagens local calcula SHA-256, valida MIME e assinatura JPEG/PNG/WebP, limita cada arquivo a 8 MB e agenda exclusão após 24 horas. O modo local usa volume Docker e diretório local.
+PostgreSQL guarda tenants, boxes, referências de imagens, estimativas e eventos de auditoria. A API calcula SHA-256, valida MIME e assinatura JPEG/PNG/WebP e agenda a exclusão após 24 horas. O limite por arquivo é 4 MB na Vercel e 8 MB no modo local; o portal reduz no navegador fotos acima de 3 MB. Na Vercel as imagens ficam em bucket privado do Supabase Storage; no modo local, em diretório local.
+
+## Inicialização e diagnóstico
+
+A API carrega sem acessar o banco. Na primeira requisição que precisa de dados, ela aplica o esquema (`src/schema.ts`, idempotente e serializado por advisory lock), confere ou cria o bucket privado e escolhe o provedor visual. Falhas viram um código e uma mensagem sem segredos, expostos em `/api/readyz` e na faixa de status do portal; a tentativa é refeita após alguns segundos.
 
 ## Segurança atual
 

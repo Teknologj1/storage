@@ -1,9 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
+import { StartupError } from "./config.js";
 import type { ImageAssetRecord } from "./persistence.js";
 
-export interface ImageStorage { save(tenantId: string, mimeType: string, bytes: Buffer): Promise<ImageAssetRecord>; read(asset: ImageAssetRecord): Promise<{ mimeType: string; bytes: Buffer }>; delete(asset: ImageAssetRecord): Promise<void>; }
+export interface ImageStorage {
+  readonly driver: "supabase" | "local";
+  /** Confirms the storage is usable (and creates the private bucket when missing). */
+  verify(): Promise<void>;
+  save(tenantId: string, mimeType: string, bytes: Buffer): Promise<ImageAssetRecord>;
+  read(asset: ImageAssetRecord): Promise<{ mimeType: string; bytes: Buffer }>;
+  delete(asset: ImageAssetRecord): Promise<void>;
+}
+export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 const EXTENSIONS: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
 function objectKey(tenantId: string, assetId: string, mimeType: string): string {
   const tenantKey = createHash("sha256").update(tenantId).digest("hex").slice(0, 24);
@@ -12,20 +21,50 @@ function objectKey(tenantId: string, assetId: string, mimeType: string): string 
   return `${tenantKey}/${assetId}${extension}`;
 }
 
-/** Private Supabase Storage bucket adapter. Keep the service role key server-side only. */
+/** Private Supabase Storage bucket adapter. Keep the secret/service role key server-side only. */
 export class SupabaseImageStorage implements ImageStorage {
-  private readonly baseUrl: string;
-  private readonly bucketUrl: string;
+  readonly driver = "supabase";
+  private readonly storageUrl: string;
   private readonly headers: Record<string, string>;
-  private readonly bucket: string;
-  constructor(url: string, serviceRoleKey: string, bucket = "estimate-photos") {
-    this.baseUrl = url.replace(/\/$/, "") + "/storage/v1/object";
-    this.headers = { apikey: serviceRoleKey };
+  readonly bucket: string;
+  constructor(url: string, serverKey: string, bucket = "estimate-photos", private readonly maxObjectBytes = 4 * 1024 * 1024) {
+    let origin: string;
+    try { origin = new URL(url).origin; }
+    catch { throw new StartupError("supabase_url_invalid", "SUPABASE_URL precisa ser a URL do projeto, por exemplo https://<project-ref>.supabase.co."); }
+    this.storageUrl = origin + "/storage/v1";
+    // New keys (sb_secret_...) are not JWTs and go only in `apikey`; legacy service_role JWTs also need `Authorization`.
+    this.headers = serverKey.startsWith("sb_")
+      ? { apikey: serverKey }
+      : { apikey: serverKey, authorization: `Bearer ${serverKey}` };
     this.bucket = bucket;
-    this.bucketUrl = `${this.baseUrl}/${encodeURIComponent(this.bucket)}`;
   }
   private objectUrl(key: string): string {
-    return `${this.baseUrl}/${encodeURIComponent(this.bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
+    return `${this.storageUrl}/object/${encodeURIComponent(this.bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
+  }
+  async verify(): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.storageUrl}/bucket/${encodeURIComponent(this.bucket)}`, { headers: this.headers, signal: AbortSignal.timeout(8_000) });
+    } catch {
+      throw new StartupError("storage_unreachable", "Não foi possível acessar o Supabase Storage. Confira SUPABASE_URL.");
+    }
+    if (response.ok) {
+      const bucket = await response.json().catch(() => ({})) as { public?: boolean };
+      if (bucket.public) throw new StartupError("storage_bucket_public", `O bucket "${this.bucket}" está público. Torne-o privado no Supabase (Storage → bucket → Edit bucket) antes de receber fotos.`);
+      return;
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new StartupError("storage_unauthorized", "O Supabase recusou a chave do servidor. Use a Secret key (sb_secret_...) ou a service_role key em SUPABASE_SECRET_KEY.");
+    }
+    // Missing bucket: Supabase answers 404 or 400 ("Bucket not found"). Create it as private.
+    const created = await fetch(`${this.storageUrl}/bucket`, {
+      method: "POST",
+      headers: { ...this.headers, "content-type": "application/json" },
+      body: JSON.stringify({ id: this.bucket, name: this.bucket, public: false, file_size_limit: this.maxObjectBytes, allowed_mime_types: [...ALLOWED_IMAGE_TYPES] }),
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => undefined);
+    if (created && (created.ok || created.status === 409)) return;
+    throw new StartupError("storage_bucket_unavailable", `O bucket privado "${this.bucket}" não existe e não pôde ser criado (HTTP ${created?.status ?? "sem resposta"}). Crie-o no Supabase Storage ou ajuste SUPABASE_STORAGE_BUCKET.`);
   }
   async save(tenantId: string, mimeType: string, bytes: Buffer): Promise<ImageAssetRecord> {
     const assetId = randomUUID();
@@ -42,7 +81,7 @@ export class SupabaseImageStorage implements ImageStorage {
     return { mimeType: asset.mimeType, bytes: Buffer.from(await response.arrayBuffer()) };
   }
   async delete(asset: ImageAssetRecord): Promise<void> {
-    const response = await fetch(this.bucketUrl, {
+    const response = await fetch(`${this.storageUrl}/object/${encodeURIComponent(this.bucket)}`, {
       method: "DELETE",
       headers: { ...this.headers, "content-type": "application/json" },
       body: JSON.stringify({ prefixes: [asset.storagePath] }),
@@ -52,8 +91,11 @@ export class SupabaseImageStorage implements ImageStorage {
 }
 
 export class LocalImageStorage implements ImageStorage {
+  readonly driver = "local";
   private readonly root: string;
   constructor(root = resolve(process.cwd(), "../../data/uploads")) { this.root = resolve(root); }
+
+  async verify(): Promise<void> { await mkdir(this.root, { recursive: true }); }
 
   async save(tenantId: string, mimeType: string, bytes: Buffer): Promise<ImageAssetRecord> {
     const extension = EXTENSIONS[mimeType];
