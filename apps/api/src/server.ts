@@ -28,11 +28,11 @@ const databaseUrl = process.env.DATABASE_URL ?? process.env.POSTGRES_URL ?? (pro
 if (!databaseUrl) throw new Error("DATABASE_URL is required in the Vercel environment");
 const store = new PostgresStore(databaseUrl);
 const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const imageStorage = supabaseUrl && supabaseServiceRoleKey
-  ? new SupabaseImageStorage(supabaseUrl, supabaseServiceRoleKey, process.env.SUPABASE_STORAGE_BUCKET)
+const supabaseServerKey = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
+const imageStorage = supabaseUrl && supabaseServerKey
+  ? new SupabaseImageStorage(supabaseUrl, supabaseServerKey, process.env.SUPABASE_STORAGE_BUCKET)
   : process.env.VERCEL
-    ? (() => { throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required in the Vercel environment"); })()
+    ? (() => { throw new Error("SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) are required in the Vercel environment"); })()
     : new LocalImageStorage(process.env.UPLOAD_DIR);
 await store.init(await readFile(new URL("../migrations/001_init.sql", import.meta.url), "utf8"));
 const demoBoxes: StorageBox[] = [
