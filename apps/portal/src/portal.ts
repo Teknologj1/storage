@@ -73,15 +73,41 @@ document.addEventListener("space-estimate-created", async () => {
   estimates = await api("/v1/estimates?tenantId=" + encodeURIComponent(TENANT));
   renderHome(); renderHistory();
 });
+function showConnectionStatus(mode?: string): void {
+  const banner = $("#connectionStatus");
+  banner.className = "callout " + (mode ? "ready" : "error");
+  banner.replaceChildren();
+  const message = document.createElement("span");
+  message.textContent = mode
+    ? "API conectada · análise " + (mode === "openai" ? "com IA habilitada" : "demonstrativa")
+    : "Não foi possível conectar à API. Verifique as variáveis de ambiente do serviço e os logs da Vercel. Para ver os nomes esperados, consulte o guia de implantação.";
+  banner.append(message);
+  if (!mode) {
+    const retry = document.createElement("button");
+    retry.className = "btn light";
+    retry.type = "button";
+    retry.textContent = "Tentar novamente";
+    retry.style.marginLeft = "10px";
+    retry.addEventListener("click", () => void init());
+    banner.append(retry);
+  }
+}
 async function init(): Promise<void> {
+  const banner = $("#connectionStatus");
+  banner.textContent = "Conectando à API...";
   try {
-    [boxes, estimates] = await Promise.all([
+    const [loadedBoxes, loadedEstimates, meta] = await Promise.all([
       api("/v1/boxes?tenantId=" + encodeURIComponent(TENANT)),
       api("/v1/estimates?tenantId=" + encodeURIComponent(TENANT)),
+      api("/meta"),
     ]);
+    boxes = loadedBoxes;
+    estimates = loadedEstimates;
     renderBoxes(); renderHome();
+    showConnectionStatus(meta.providerMode);
   } catch (error) {
-    $("#recentRows").innerHTML = '<tr><td colspan="5">Não foi possível conectar à API. Inicie o ambiente de desenvolvimento e recarregue.</td></tr>';
+    showConnectionStatus();
+    $("#recentRows").innerHTML = '<tr><td colspan="5">A API não respondeu. Tente reconectar após conferir o ambiente.</td></tr>';
   }
 }
 init();
