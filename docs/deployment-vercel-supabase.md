@@ -5,7 +5,7 @@
 1. Em **Project Settings → Database → Connection string**, escolha o **Transaction pooler** (porta `6543`) e configure a URL como `DATABASE_URL`, incluindo `sslmode=require`.
 2. Execute `apps/api/migrations/001_init.sql` no SQL Editor.
 3. Crie um bucket privado chamado `estimate-photos`. Restrinja os tipos a JPEG, PNG e WebP e o tamanho máximo a 4 MB.
-4. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY`. A chave service role fica somente no ambiente server-side da Vercel; nunca a exponha ao portal.
+4. Configure `SUPABASE_URL` e `SUPABASE_SECRET_KEY` (`sb_secret_...`) nos ambientes server-side da Vercel; nunca exponha essa chave ao portal. O backend também aceita `SUPABASE_SERVICE_ROLE_KEY` como compatibilidade legada.
 
 ## Preparar Vercel
 
