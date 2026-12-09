@@ -84,6 +84,36 @@ function spaceComparison(result: any): HTMLElement {
   return wrap;
 }
 
+/** Read-only list of the confirmed items: quantity, A × L × P, stackable and volume. */
+function itemsSummary(items: any[]): HTMLElement {
+  const details = document.createElement("details");
+  details.className = "items";
+  const summary = document.createElement("summary");
+  summary.textContent = "Itens considerados (" + items.length + ")";
+  const table = document.createElement("table");
+  table.className = "inventory";
+  table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P (m)</th><th>Empilha</th><th>Volume</th></tr></thead>';
+  const body = document.createElement("tbody");
+  for (const item of items) {
+    const tr = document.createElement("tr");
+    const cells = [categoryLabel(item.category), String(item.quantity),
+      [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(m).join(" × "),
+      item.stackable ? "Sim" : "Não", formatNumber(itemVolumeM3(item)) + " m³"];
+    cells.forEach((text, i) => {
+      const cell = document.createElement(i === 0 ? "th" : "td");
+      cell.textContent = text;
+      tr.append(cell);
+    });
+    body.append(tr);
+  }
+  table.append(body);
+  const scroll = document.createElement("div");
+  scroll.className = "invscroll";
+  scroll.append(table);
+  details.append(summary, scroll);
+  return details;
+}
+
 class SpaceEstimatorElement extends HTMLElement {
   private readonly root: ShadowRoot;
   constructor() {
@@ -96,15 +126,15 @@ class SpaceEstimatorElement extends HTMLElement {
       '<style>' +
       ':host{font:14px/1.45 system-ui,sans-serif;color:#18221f}*{box-sizing:border-box}' +
       '.launch{border:0;border-radius:9px;background:#185c46;color:#fff;padding:12px 16px;font:700 14px system-ui;cursor:pointer}' +
-      '.panel{display:none;position:fixed;z-index:2147483000;right:20px;bottom:20px;width:min(440px,calc(100vw - 32px));height:min(680px,calc(100vh - 40px));border:1px solid #dce5de;border-radius:16px;background:#fff;box-shadow:0 20px 60px #1233;overflow:hidden}' +
+      '.panel{display:none;position:fixed;z-index:2147483000;right:20px;bottom:20px;width:min(540px,calc(100vw - 32px));height:min(680px,calc(100vh - 40px));border:1px solid #dce5de;border-radius:16px;background:#fff;box-shadow:0 20px 60px #1233;overflow:hidden}' +
       '.panel.open{display:flex;flex-direction:column}.head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #e4eae5;font-weight:700}' +
-      '.close{border:0;background:transparent;font-size:22px;cursor:pointer;color:#65736d}.body{padding:18px;overflow:auto}h2{font-size:21px;margin:0 0 6px}.muted{color:#65736d;font-size:13px}' +
+      '.close{border:0;background:transparent;font-size:22px;cursor:pointer;color:#65736d}.body{padding:18px;overflow:auto;container-type:inline-size}h2{font-size:21px;margin:0 0 6px}.muted{color:#65736d;font-size:13px}' +
       '.drop{margin:16px 0;border:1px dashed #a9c1b0;border-radius:12px;padding:22px;text-align:center;background:#f8faf7}.files{font-size:12px;color:#65736d;margin:8px 0}' +
       '.pick{display:inline-block;border:1px solid #185c46;border-radius:8px;padding:9px 13px;color:#185c46;font-weight:700;cursor:pointer;background:#fff}.pick:focus-within{outline:2px solid #185c46;outline-offset:2px}' +
       '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.consentline{display:block;margin:10px 0 14px}' +
       '.primary{border:0;border-radius:8px;padding:10px 13px;background:#185c46;color:white;font-weight:700;cursor:pointer}.notice{margin:12px 0;padding:10px;border-radius:8px;background:#fff6e9;color:#76542e;font-size:12px}' +
       '.resultbox{margin:12px 0;padding:15px;border-radius:12px;background:#edf5ee}.resultbox strong{font-size:20px}.line{padding:5px 0}' +
-      '.itemvol{font-size:12px;color:#185c46;font-weight:700;min-width:64px}.totals{position:sticky;bottom:0;margin:10px 0;padding:10px 12px;border-radius:10px;background:#185c46;color:#fff;font-weight:700;font-size:13px}' +
+      '.itemvol{font-size:12px;color:#185c46;font-weight:800;white-space:nowrap}.invwrap{overflow-x:auto;margin:10px -4px 4px;padding:0 4px}.inventory{width:100%;border-collapse:collapse;font-size:13px}.inventory th,.inventory td{padding:6px 4px;border-bottom:1px solid #e4eae5;text-align:center;vertical-align:middle}.inventory thead th{font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:#65736d;font-weight:800;white-space:nowrap;border-bottom:2px solid #dce5de}.inventory tbody th{text-align:left;font-weight:700;min-width:84px}.invwrap .inventory tbody th,.invwrap .inventory thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:6px 0 6px -6px #1232}.items .inventory td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}.items .inventory td:last-child{white-space:nowrap}@container (max-width:470px){.invwrap .inventory thead{display:none}.invwrap .inventory tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 58px;gap:4px 6px;align-items:end;padding:10px 0;border-bottom:1px solid #e4eae5}.invwrap .inventory tbody th{grid-column:1/5;grid-row:1;position:static;box-shadow:none;border:0;padding:0;min-width:0;font-size:14px}.invwrap .inventory td{border:0;padding:0;text-align:left}.invwrap .inventory td:last-child{grid-column:5;grid-row:1;text-align:right}.invwrap .inventory td:last-child::before{display:none}.invwrap .inventory td::before{content:attr(data-label);display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#65736d;font-weight:800;margin-bottom:2px}.invwrap .inventory td.check{text-align:center}.invwrap .inventory input[type=number]{width:100%}.items .inventory{font-size:12px}.items .inventory th,.items .inventory td{padding:6px 2px}.items .inventory thead th{white-space:normal;letter-spacing:.02em}.items .inventory tbody th{min-width:0}}.inventory input[type=number]{width:52px;padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;text-align:center;background:#fff}.inventory input[type=number]:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory .check input{width:18px;height:18px;accent-color:#185c46;cursor:pointer}.legend{margin:6px 0 0;font-size:12px}.totals{display:flex;flex-direction:column;gap:2px;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f1f6f2;border:1px solid #d5e2d9;border-left:4px solid #185c46;color:#18221f;font-size:13px}.totlabel{font-size:10px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:#65736d}.totvalues{display:flex;flex-wrap:wrap;gap:4px 16px}.totvalues b{font-size:16px}.primary.wide{display:block;width:100%;padding:13px 16px;font-size:15px;box-shadow:0 6px 16px rgba(24,92,70,.25)}.primary:hover{background:#0f4433}.primary:disabled{opacity:.6;cursor:wait}.items{margin-top:10px}.invscroll{overflow-x:auto}.items summary{cursor:pointer;font-weight:700;color:#185c46;padding:4px 0}' +
       '.compare{width:100%;border-collapse:collapse;margin:10px 0 6px;font-size:13px;background:#fff;border-radius:10px;overflow:hidden}.compare th,.compare td{padding:8px 10px;text-align:right;border-bottom:1px solid #e4eae5}.compare th:first-child,.compare td:first-child{text-align:left}.compare td:not(:first-child),.compare th{white-space:nowrap}.compare td:first-child{width:100%}' +
       '.compare thead th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#65736d;background:#f6f8f5}.compare tr:last-child td{border-bottom:0}.compare small{display:block;color:#65736d;font-weight:400}' +
       '.meter{height:8px;border-radius:8px;background:#d5e2d9;overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:#185c46;border-radius:8px}' +
@@ -173,60 +203,96 @@ class SpaceEstimatorElement extends HTMLElement {
         result.textContent = "";
         const heading = document.createElement("p");
         heading.className = "line";
-        heading.textContent = "Revise o inventário sugerido. Quantidades e medidas podem ser corrigidas antes da recomendação.";
-        const legend = document.createElement("p");
-        legend.className = "muted";
-        legend.textContent = "Em cada item: quantidade, comprimento, largura e altura (em metros).";
-        result.append(heading, legend);
-        const edits: Array<{ quantity: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement; height: HTMLInputElement }> = [];
+        heading.textContent = "Confira a lista sugerida. Corrija quantidades e medidas e marque o que pode ser empilhado antes de confirmar.";
+        result.append(heading);
+        const edits: Array<{ quantity: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement; height: HTMLInputElement; stackable: HTMLInputElement }> = [];
         const itemVolumes: HTMLElement[] = [];
         const totals = document.createElement("div");
         totals.className = "totals";
+        totals.setAttribute("role", "status");
         totals.setAttribute("aria-live", "polite");
         const editedItems = () => (data.items ?? []).map((item: any, index: number) => {
           const edit = edits[index]!;
-          return { ...item, quantity: Number(edit.quantity.value) || 0, dimensionsM: { length: Number(edit.length.value) || 0, width: Number(edit.width.value) || 0, height: Number(edit.height.value) || 0 } };
+          return {
+            ...item, quantity: Number(edit.quantity.value) || 0, stackable: edit.stackable.checked,
+            dimensionsM: { length: Number(edit.length.value) || 0, width: Number(edit.width.value) || 0, height: Number(edit.height.value) || 0 },
+          };
         });
         const refreshTotals = () => {
           const items = editedItems();
           items.forEach((item: any, index: number) => { itemVolumes[index]!.textContent = formatNumber(itemVolumeM3(item)) + " m³"; });
           const space = estimateSpace(items);
-          totals.textContent = "Seus itens: " + formatNumber(space.totalVolumeM3) + " m³ de volume · " + formatNumber(space.estimatedFloorAreaM2) + " m² de área de piso";
+          totals.replaceChildren();
+          const label = document.createElement("span");
+          label.className = "totlabel";
+          label.textContent = "Total dos seus itens";
+          const values = document.createElement("span");
+          values.className = "totvalues";
+          for (const [value, unit] of [[space.totalVolumeM3, "m³ de volume"], [space.estimatedFloorAreaM2, "m² de área de piso"]] as const) {
+            const part = document.createElement("span");
+            const strong = document.createElement("b");
+            strong.textContent = formatNumber(value);
+            part.append(strong, " " + unit);
+            values.append(part);
+          }
+          totals.append(label, values);
         };
+        // Inventory table: quantity, height × width × depth (A × L × P), stackable and volume of each line.
+        const wrap = document.createElement("div");
+        wrap.className = "invwrap";
+        const table = document.createElement("table");
+        table.className = "inventory";
+        table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Pode ser empilhado">Empilha</th><th>Volume</th></tr></thead>';
+        const body = document.createElement("tbody");
         for (const item of data.items ?? []) {
-          const row = document.createElement("div");
-          row.className = "line";
-          row.style.display = "flex";
-          row.style.alignItems = "center";
-          row.style.flexWrap = "wrap";
-          row.style.gap = "7px";
-          const label = document.createElement("strong");
-          label.textContent = categoryLabel(item.category);
+          const name = categoryLabel(item.category);
+          const tr = document.createElement("tr");
           const makeInput = (value: number, labelText: string, min: string, step: string) => {
             const input = document.createElement("input");
-            input.type = "number"; input.min = min; input.step = step; input.value = String(value);
-            input.setAttribute("aria-label", labelText + " de " + categoryLabel(item.category));
-            input.title = labelText; input.style.width = "62px";
+            input.type = "number"; input.inputMode = "decimal"; input.min = min; input.step = step; input.value = String(value);
+            input.setAttribute("aria-label", labelText + " de " + name);
             return input;
           };
           const quantity = makeInput(item.quantity, "Quantidade", "0", "1");
-          const length = makeInput(item.dimensionsM.length, "Comprimento em metros", "0.01", "0.01");
-          const width = makeInput(item.dimensionsM.width, "Largura em metros", "0.01", "0.01");
+          quantity.inputMode = "numeric";
+          // Largura = longest side on the floor, profundidade = the other one, altura = height.
           const height = makeInput(item.dimensionsM.height, "Altura em metros", "0.01", "0.01");
-          edits.push({ quantity, length, width, height });
+          const length = makeInput(item.dimensionsM.length, "Largura em metros", "0.01", "0.01");
+          const width = makeInput(item.dimensionsM.width, "Profundidade em metros", "0.01", "0.01");
+          const stackable = document.createElement("input");
+          stackable.type = "checkbox";
+          stackable.checked = item.stackable === true;
+          stackable.setAttribute("aria-label", "Pode empilhar " + name);
+          edits.push({ quantity, length, width, height, stackable });
           const volumeLabel = document.createElement("span");
           volumeLabel.className = "itemvol";
-          volumeLabel.title = "Volume deste item (todas as unidades)";
           itemVolumes.push(volumeLabel);
-          for (const field of [quantity, length, width, height]) field.addEventListener("input", refreshTotals);
-          row.append(label, quantity, length, width, height, volumeLabel);
-          result.append(row);
+          for (const field of [quantity, length, width, height, stackable]) field.addEventListener("input", refreshTotals);
+          const nameCell = document.createElement("th");
+          nameCell.scope = "row";
+          nameCell.textContent = name;
+          tr.append(nameCell);
+          const labels = ["Qtd.", "A (m)", "L (m)", "P (m)", "Empilha", "Volume"];
+          [quantity, height, length, width, stackable, volumeLabel].forEach((element, i) => {
+            const td = document.createElement("td");
+            td.dataset.label = labels[i];
+            if (element === stackable) td.className = "check";
+            td.append(element);
+            tr.append(td);
+          });
+          body.append(tr);
         }
+        table.append(body);
+        wrap.append(table);
+        const legend = document.createElement("p");
+        legend.className = "muted legend";
+        legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P.";
+        result.append(wrap, legend);
         refreshTotals();
         result.append(totals);
         const confirm = document.createElement("button");
-        confirm.className = "primary";
-        confirm.textContent = "Confirmar itens e recomendar box";
+        confirm.className = "primary wide";
+        confirm.textContent = "Confirmar itens e ver o box ideal →";
         confirm.addEventListener("click", async () => {
           confirm.disabled = true;
           confirm.textContent = "Recalculando...";
@@ -245,7 +311,7 @@ class SpaceEstimatorElement extends HTMLElement {
             const confidence = document.createElement("div");
             confidence.className = "line";
             confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
-            card.append(title, spaceComparison(finalData), confidence);
+            card.append(title, spaceComparison(finalData), confidence, itemsSummary(finalData.items ?? []));
             result.append(card);
             for (const warning of finalData.warnings ?? []) {
               const note = document.createElement("div");
