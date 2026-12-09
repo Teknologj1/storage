@@ -1,4 +1,4 @@
-import type { Confidence, DetectedItem } from "@espaco/estimation";
+import { TYPICAL_ITEMS, type Confidence, type DetectedItem } from "@espaco/estimation";
 
 /** Shared by every real provider so OpenAI and Claude are compared on the same instructions. */
 export const PROMPT_VERSION = "storage-inventory-3-pt-br";
@@ -28,22 +28,10 @@ export const INVENTORY_SCHEMA = {
   },
 } as const;
 
-/**
- * Typical sizes used as anchors when the photos give no better scale.
- * Order: height × length × width (A × L × P) in meters, as the review table shows them.
- */
-const TYPICAL_SIZES = [
-  "sofá de 2 lugares 0,9 × 1,6 × 0,9", "sofá de 3 lugares 0,9 × 2,1 × 0,9", "sofá de canto 0,9 × 2,6 × 1,6", "poltrona 0,9 × 0,8 × 0,8",
-  "cama de casal com box 0,6 × 1,9 × 1,4", "cama queen com box 0,6 × 2,0 × 1,6", "cama de solteiro 0,5 × 1,9 × 0,9",
-  "colchão de casal 0,25 × 1,9 × 1,4", "colchão de solteiro 0,2 × 1,9 × 0,9", "berço 1,0 × 1,3 × 0,7",
-  "guarda-roupa de 3 portas 2,0 × 1,2 × 0,5", "guarda-roupa de 6 portas 2,2 × 2,4 × 0,55", "cômoda 0,9 × 1,0 × 0,5", "criado-mudo 0,6 × 0,5 × 0,4",
-  "geladeira duplex 1,8 × 0,7 × 0,7", "geladeira simples 1,5 × 0,6 × 0,65", "freezer horizontal 0,9 × 1,1 × 0,7", "fogão de 4 bocas 0,85 × 0,5 × 0,6",
-  "máquina de lavar 1,0 × 0,6 × 0,65", "micro-ondas 0,3 × 0,5 × 0,4", "TV de 50 polegadas 0,7 × 1,15 × 0,1",
-  "mesa de jantar de 4 lugares 0,75 × 1,2 × 0,8", "mesa de jantar de 6 lugares 0,75 × 1,6 × 0,9", "cadeira 0,9 × 0,45 × 0,5",
-  "rack de sala 0,5 × 1,6 × 0,4", "estante 1,8 × 0,8 × 0,3", "escrivaninha 0,75 × 1,2 × 0,6",
-  "caixa de mudança pequena 0,3 × 0,4 × 0,3", "caixa de mudança média 0,4 × 0,5 × 0,4", "caixa de mudança grande 0,5 × 0,6 × 0,5",
-  "mala grande 0,75 × 0,5 × 0,3", "bicicleta 1,0 × 1,7 × 0,6", "pneu de carro 0,65 × 0,65 × 0,2",
-];
+/** Typical sizes as anchors when the photos give no better scale: "name A × L × P" in meters, as the review table shows them. */
+const decimal = (value: number) => String(value).replace(".", ",");
+const TYPICAL_SIZES = TYPICAL_ITEMS.map((typical) =>
+  typical.name + " " + [typical.height, typical.length, typical.width].map(decimal).join(" × "));
 
 /** Instructions in English (best followed by every model); every answer text must be in Brazilian Portuguese. */
 export const INVENTORY_INSTRUCTIONS = [

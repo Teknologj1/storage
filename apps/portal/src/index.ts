@@ -1,4 +1,4 @@
-import { boxFloorAreaM2, boxVolumeM3, categoryLabel, confidenceLabel, estimateSpace, formatNumber, itemVolumeM3, statusLabel } from "@espaco/estimation";
+import { TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, confidenceLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel } from "@espaco/estimation";
 async function videoToFrames(file: File): Promise<Blob[]> {
  const url=URL.createObjectURL(file);const video=document.createElement("video");video.muted=true;video.playsInline=true;try{await new Promise<void>((resolve,reject)=>{video.onloadedmetadata=()=>resolve();video.onerror=()=>reject(new Error("Este formato de vídeo não pôde ser lido neste navegador."));video.src=url});if(!Number.isFinite(video.duration)||video.duration>60)throw new Error("Use vídeos de até 60 segundos.");const count=Math.min(8,Math.max(2,Math.ceil(video.duration/5)));const canvas=document.createElement("canvas");const scale=Math.min(1,1280/video.videoWidth);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);const frames:Blob[]=[];for(let i=0;i<count;i++){const time=video.duration*(i+1)/(count+1);await new Promise<void>((resolve,reject)=>{video.onseeked=()=>resolve();video.onerror=()=>reject(new Error("Falha ao percorrer o vídeo."));video.currentTime=time});const context=canvas.getContext("2d");if(!context)throw new Error("Não foi possível ler quadros do vídeo.");context.drawImage(video,0,0,canvas.width,canvas.height);frames.push(await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Falha ao gerar quadro.")),"image/jpeg",0.86)))}return frames}finally{URL.revokeObjectURL(url);video.removeAttribute("src");video.load()}}
 const UPLOAD_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -114,6 +114,17 @@ function itemsSummary(items: any[]): HTMLElement {
   return details;
 }
 
+/** Names of the AI providers, as shown to the customer. */
+const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic (Claude)" };
+
+/** One editable line of the review table. `name` is set only on lines the customer added. */
+interface ReviewRow {
+  base: any; name: HTMLInputElement | null;
+  quantity: HTMLInputElement; height: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement;
+  stackable: HTMLInputElement; volume: HTMLElement; row: HTMLTableRowElement;
+}
+type Photo = { assetId: string; sha256: string; view: "front" | "side" };
+
 class SpaceEstimatorElement extends HTMLElement {
   private readonly root: ShadowRoot;
   constructor() {
@@ -121,12 +132,16 @@ class SpaceEstimatorElement extends HTMLElement {
     this.root = this.attachShadow({ mode: "open" });
   }
 
+  private api(path: string): string {
+    return (this.getAttribute("api-base") ?? "").replace(/\/$/, "") + path;
+  }
+
   connectedCallback(): void {
     this.root.innerHTML =
       '<style>' +
       ':host{font:14px/1.45 system-ui,sans-serif;color:#18221f}*{box-sizing:border-box}' +
       '.launch{border:0;border-radius:9px;background:#185c46;color:#fff;padding:12px 16px;font:700 14px system-ui;cursor:pointer}' +
-      '.panel{display:none;position:fixed;z-index:2147483000;right:20px;bottom:20px;width:min(540px,calc(100vw - 32px));height:min(680px,calc(100vh - 40px));border:1px solid #dce5de;border-radius:16px;background:#fff;box-shadow:0 20px 60px #1233;overflow:hidden}' +
+      '.panel{display:none;position:fixed;z-index:2147483000;right:20px;bottom:20px;width:min(600px,calc(100vw - 32px));height:min(680px,calc(100vh - 40px));border:1px solid #dce5de;border-radius:16px;background:#fff;box-shadow:0 20px 60px #1233;overflow:hidden}' +
       '.panel.open{display:flex;flex-direction:column}.head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #e4eae5;font-weight:700}' +
       '.close{border:0;background:transparent;font-size:22px;cursor:pointer;color:#65736d}.body{padding:18px;overflow:auto;container-type:inline-size}h2{font-size:21px;margin:0 0 6px}.muted{color:#65736d;font-size:13px}' +
       '.drop{margin:16px 0;border:1px dashed #a9c1b0;border-radius:12px;padding:22px;text-align:center;background:#f8faf7}.files{font-size:12px;color:#65736d;margin:8px 0}' +
@@ -134,21 +149,30 @@ class SpaceEstimatorElement extends HTMLElement {
       '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.consentline{display:block;margin:10px 0 14px}' +
       '.primary{border:0;border-radius:8px;padding:10px 13px;background:#185c46;color:white;font-weight:700;cursor:pointer}.notice{margin:12px 0;padding:10px;border-radius:8px;background:#fff6e9;color:#76542e;font-size:12px}' +
       '.resultbox{margin:12px 0;padding:15px;border-radius:12px;background:#edf5ee}.resultbox strong{font-size:20px}.line{padding:5px 0}' +
-      '.itemvol{font-size:12px;color:#185c46;font-weight:800;white-space:nowrap}.invwrap{overflow-x:auto;margin:10px -4px 4px;padding:0 4px}.inventory{width:100%;border-collapse:collapse;font-size:13px}.inventory th,.inventory td{padding:6px 4px;border-bottom:1px solid #e4eae5;text-align:center;vertical-align:middle}.inventory thead th{font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:#65736d;font-weight:800;white-space:nowrap;border-bottom:2px solid #dce5de}.inventory tbody th{text-align:left;font-weight:700;min-width:84px}.invwrap .inventory tbody th,.invwrap .inventory thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:6px 0 6px -6px #1232}.items .inventory td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}.items .inventory td:last-child{white-space:nowrap}@container (max-width:470px){.invwrap .inventory thead{display:none}.invwrap .inventory tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 58px;gap:4px 6px;align-items:end;padding:10px 0;border-bottom:1px solid #e4eae5}.invwrap .inventory tbody th{grid-column:1/5;grid-row:1;position:static;box-shadow:none;border:0;padding:0;min-width:0;font-size:14px}.invwrap .inventory td{border:0;padding:0;text-align:left}.invwrap .inventory td:last-child{grid-column:5;grid-row:1;text-align:right}.invwrap .inventory td:last-child::before{display:none}.invwrap .inventory td::before{content:attr(data-label);display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#65736d;font-weight:800;margin-bottom:2px}.invwrap .inventory td.check{text-align:center}.invwrap .inventory input[type=number]{width:100%}.items .inventory{font-size:12px}.items .inventory th,.items .inventory td{padding:6px 2px}.items .inventory thead th{white-space:normal;letter-spacing:.02em}.items .inventory tbody th{min-width:0}}.inventory input[type=number]{width:52px;padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;text-align:center;background:#fff}.inventory input[type=number]:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory .check input{width:18px;height:18px;accent-color:#185c46;cursor:pointer}.legend{margin:6px 0 0;font-size:12px}.totals{display:flex;flex-direction:column;gap:2px;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f1f6f2;border:1px solid #d5e2d9;border-left:4px solid #185c46;color:#18221f;font-size:13px}.totlabel{font-size:10px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:#65736d}.totvalues{display:flex;flex-wrap:wrap;gap:4px 16px}.totvalues b{font-size:16px}.primary.wide{display:block;width:100%;padding:13px 16px;font-size:15px;box-shadow:0 6px 16px rgba(24,92,70,.25)}.primary:hover{background:#0f4433}.primary:disabled{opacity:.6;cursor:wait}.items{margin-top:10px}.invscroll{overflow-x:auto}.items summary{cursor:pointer;font-weight:700;color:#185c46;padding:4px 0}' +
+      '.itemvol{font-size:12px;color:#185c46;font-weight:800;white-space:nowrap}.invwrap{overflow-x:auto;margin:10px -4px 4px;padding:0 4px}.inventory{width:100%;border-collapse:collapse;font-size:13px}.inventory th,.inventory td{padding:6px 4px;border-bottom:1px solid #e4eae5;text-align:center;vertical-align:middle}.inventory thead th{font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:#65736d;font-weight:800;white-space:nowrap;border-bottom:2px solid #dce5de}.inventory tbody th{text-align:left;font-weight:700;min-width:84px}.invwrap .inventory tbody th,.invwrap .inventory thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:6px 0 6px -6px #1232}.items .inventory td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}.items .inventory td:last-child{white-space:nowrap}@container (max-width:470px){.inventory .nameinput{min-width:0}.invwrap .inventory thead{display:none}.invwrap .inventory tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 58px;gap:4px 6px;align-items:end;padding:10px 0;border-bottom:1px solid #e4eae5}.invwrap .inventory tbody th{grid-column:1/4;grid-row:1;position:static;box-shadow:none;border:0;padding:0;min-width:0;font-size:14px}.invwrap .inventory td{border:0;padding:0;text-align:left}.invwrap .inventory td.vol{grid-column:4;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.del{grid-column:5;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.vol::before,.invwrap .inventory td.del::before{display:none}.invwrap .inventory td::before{content:attr(data-label);display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#65736d;font-weight:800;margin-bottom:2px}.invwrap .inventory td.check{text-align:center}.invwrap .inventory input[type=number]{width:100%}.items .inventory{font-size:12px}.items .inventory th,.items .inventory td{padding:6px 2px}.items .inventory thead th{white-space:normal;letter-spacing:.02em}.items .inventory tbody th{min-width:0}}.inventory input[type=number]{width:52px;padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;text-align:center;background:#fff}.inventory input[type=number]:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory .check input{width:18px;height:18px;accent-color:#185c46;cursor:pointer}.legend{margin:6px 0 0;font-size:12px}.totals{display:flex;flex-direction:column;gap:2px;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f1f6f2;border:1px solid #d5e2d9;border-left:4px solid #185c46;color:#18221f;font-size:13px}.totlabel{font-size:10px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:#65736d}.totvalues{display:flex;flex-wrap:wrap;gap:4px 16px}.totvalues b{font-size:16px}.primary.wide{display:block;width:100%;padding:13px 16px;font-size:15px;box-shadow:0 6px 16px rgba(24,92,70,.25)}.primary:hover{background:#0f4433}.primary:disabled{opacity:.6;cursor:wait}.items{margin-top:10px}.invscroll{overflow-x:auto}.items summary{cursor:pointer;font-weight:700;color:#185c46;padding:4px 0}' +
       '.compare{width:100%;border-collapse:collapse;margin:10px 0 6px;font-size:13px;background:#fff;border-radius:10px;overflow:hidden}.compare th,.compare td{padding:8px 10px;text-align:right;border-bottom:1px solid #e4eae5}.compare th:first-child,.compare td:first-child{text-align:left}.compare td:not(:first-child),.compare th{white-space:nowrap}.compare td:first-child{width:100%}' +
       '.compare thead th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#65736d;background:#f6f8f5}.compare tr:last-child td{border-bottom:0}.compare small{display:block;color:#65736d;font-weight:400}' +
       '.meter{height:8px;border-radius:8px;background:#d5e2d9;overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:#185c46;border-radius:8px}' +
+      '.tips{margin:12px 0 0;padding:9px 12px;border-radius:10px;background:#f6f8f5;border:1px solid #e4eae5;font-size:12.5px;color:#3d4a45}.tips b{color:#18221f}.tips ul{margin:3px 0 0;padding-left:18px}.tips li{margin:1px 0}' +
+      '.inventory .nameinput{width:100%;min-width:150px;padding:6px 7px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;font-weight:700;background:#fff}.inventory .nameinput:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory input[aria-invalid=true]{border-color:#c9874a;background:#fff6e9}' +
+      '.inventory td.del{width:30px;padding-left:0;padding-right:0}.del button{border:0;background:transparent;color:#76542e;font-size:19px;line-height:1;width:28px;height:28px;border-radius:7px;cursor:pointer}.del button:hover,.del button:focus-visible{background:#fff6e9;outline:none}' +
+      '.secondary{border:1px solid #185c46;border-radius:8px;padding:9px 13px;background:#fff;color:#185c46;font-weight:700;cursor:pointer}.secondary:hover{background:#edf5ee}.addrow{display:block;width:100%;margin:8px 0 2px;border-style:dashed}' +
+      '.failbox{margin:12px 0;padding:14px;border-radius:12px;background:#fff6e9;border:1px solid #f0dcc0;color:#76542e}.failbox strong{display:block;font-size:15px;margin-bottom:4px}.failbox .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}' +
+      '.formerror{margin:8px 0;padding:8px 10px;border-radius:8px;background:#fff1e8;color:#76542e;font-size:13px;font-weight:700}' +
       '</style>' +
       '<button class="launch">Calcular espaço pelos itens</button>' +
       '<section class="panel" aria-label="Estimativa de espaço">' +
       '<div class="head"><span>Encontre seu box ideal</span><button class="close" aria-label="Fechar">×</button></div>' +
-      '<div class="body"><h2>Envie fotos dos itens</h2><div class="muted">Envie fotos ou vídeo curto (até 60 s). Do vídeo, extraímos até 8 quadros no seu navegador. Você revisará os itens antes da recomendação.</div>' +
+      '<div class="body"><h2>Envie fotos dos itens</h2><div class="muted">Envie fotos ou vídeo curto (até 60 s). Do vídeo, extraímos até 8 quadros no seu navegador. Você revisa os itens antes da recomendação.</div>' +
+      '<div class="tips"><b>Para uma boa análise</b><ul><li>Fotografe o cômodo inteiro, de 2 a 8 ângulos diferentes.</li><li>Deixe uma porta ou um móvel conhecido aparecer: ajuda a medir.</li><li>Use boa luz. O que está dentro de armários você inclui depois, na lista.</li><li>No vídeo, ande devagar (até 60 s).</li></ul></div>' +
       '<div class="drop"><label class="pick"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>Escolher fotos ou vídeo</label><div class="files">Nenhuma foto selecionada</div><label class="line consentline"><input class="consent" type="checkbox"> Autorizo o processamento temporário das fotos ou quadros extraídos dos vídeos para esta estimativa.</label><button class="primary analyze">Estimar meu espaço</button></div>' +
-      '<div class="notice">As fotos ficam guardadas de forma privada e são excluídas automaticamente depois de 24 horas. Se um provedor externo de IA estiver habilitado, ele processará as imagens. O ambiente padrão usa análise demonstrativa.</div><div class="result"></div></div></section>';
+      '<div class="notice privacy">As fotos ficam guardadas de forma privada e são excluídas automaticamente depois de 24 horas.</div><div class="result"></div></div></section>' +
+      '<datalist id="typical-items">' + TYPICAL_ITEMS.map((typical) => '<option value="' + typical.name + '"></option>').join("") + '</datalist>';
 
     const panel = this.root.querySelector(".panel")!;
     this.root.querySelector(".launch")!.addEventListener("click", () => panel.classList.add("open"));
     this.root.querySelector(".close")!.addEventListener("click", () => panel.classList.remove("open"));
+    void this.showProvider();
     const input = this.root.querySelector('input[type="file"]') as HTMLInputElement;
     input.addEventListener("change", () => {
       const selected = [...(input.files ?? [])];
@@ -157,7 +181,8 @@ class SpaceEstimatorElement extends HTMLElement {
       const parts = [photos ? photos + (photos === 1 ? " foto" : " fotos") : "", videos ? videos + (videos === 1 ? " vídeo" : " vídeos") : ""].filter(Boolean);
       this.root.querySelector(".files")!.textContent = parts.length ? (selected.length === 1 ? "Arquivo selecionado: " : "Arquivos selecionados: ") + parts.join(" e ") : "Nenhuma foto selecionada";
     });
-    this.root.querySelector(".analyze")!.addEventListener("click", async () => {
+    const analyze = this.root.querySelector(".analyze") as HTMLButtonElement;
+    analyze.addEventListener("click", async () => {
       const files = [...(input.files ?? [])];
       const result = this.root.querySelector(".result")!;
       if (!this.getAttribute("tenant-id") || files.length < 1 || files.length > 8) {
@@ -168,11 +193,11 @@ class SpaceEstimatorElement extends HTMLElement {
         result.textContent = "Marque a autorização de processamento para continuar.";
         return;
       }
-      const apiBase = this.getAttribute("api-base");
-      if (!apiBase) {
+      if (!this.getAttribute("api-base")) {
         result.textContent = "Configure o atributo api-base para conectar o serviço.";
         return;
       }
+      analyze.disabled = true;
       result.textContent = "Preparando fotos e quadros do vídeo...";
       try {
         const frames: Blob[] = [];
@@ -182,164 +207,317 @@ class SpaceEstimatorElement extends HTMLElement {
           if (frames.length > 8) throw new Error("Envie no máximo oito fotos/quadros no total.");
         }
         if (frames.length < 2) throw new Error("Envie ao menos duas fotos de ângulos diferentes (ou um vídeo).");
-        const photos: Array<{ assetId: string; sha256: string; view: "front" | "side" }> = [];
+        const photos: Photo[] = [];
         const tenantId = this.getAttribute("tenant-id")!;
         for (const [index, frame] of frames.entries()) {
           result.textContent = "Enviando imagem " + (index + 1) + " de " + frames.length + "...";
           const form = new FormData();
           form.append("file", frame, "captura-" + index + (frame.type === "image/png" ? ".png" : frame.type === "image/webp" ? ".webp" : ".jpg"));
-          const upload = await fetch(apiBase.replace(/\/$/, "") + "/v1/uploads?tenantId=" + encodeURIComponent(tenantId), { method: "POST", body: form });
+          const upload = await fetch(this.api("/v1/uploads?tenantId=" + encodeURIComponent(tenantId)), { method: "POST", body: form });
           const asset = await readJson(upload);
           if (!upload.ok) throw new Error(asset.message || asset.error || "Não foi possível enviar uma imagem.");
           photos.push({ assetId: asset.assetId, sha256: asset.sha256, view: index % 2 ? "side" : "front" });
         }
-        result.textContent = "Analisando as imagens...";
-        const response = await fetch(apiBase.replace(/\/$/, "") + "/v1/estimates", {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ tenantId: this.getAttribute("tenant-id"), consentAccepted: true, photos }),
-        });
-        const data = await readJson(response);
-        if (!response.ok) throw new Error(data.message || data.error || "A API recusou a estimativa.");
-        result.textContent = "";
-        const heading = document.createElement("p");
-        heading.className = "line";
-        heading.textContent = "Confira a lista sugerida. Corrija quantidades e medidas e marque o que pode ser empilhado antes de confirmar.";
-        result.append(heading);
-        const edits: Array<{ quantity: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement; height: HTMLInputElement; stackable: HTMLInputElement }> = [];
-        const itemVolumes: HTMLElement[] = [];
-        const totals = document.createElement("div");
-        totals.className = "totals";
-        totals.setAttribute("role", "status");
-        totals.setAttribute("aria-live", "polite");
-        const editedItems = () => (data.items ?? []).map((item: any, index: number) => {
-          const edit = edits[index]!;
-          return {
-            ...item, quantity: Number(edit.quantity.value) || 0, stackable: edit.stackable.checked,
-            dimensionsM: { length: Number(edit.length.value) || 0, width: Number(edit.width.value) || 0, height: Number(edit.height.value) || 0 },
-          };
-        });
-        const refreshTotals = () => {
-          const items = editedItems();
-          items.forEach((item: any, index: number) => { itemVolumes[index]!.textContent = formatNumber(itemVolumeM3(item)) + " m³"; });
-          const space = estimateSpace(items);
-          totals.replaceChildren();
-          const label = document.createElement("span");
-          label.className = "totlabel";
-          label.textContent = "Total dos seus itens";
-          const values = document.createElement("span");
-          values.className = "totvalues";
-          for (const [value, unit] of [[space.totalVolumeM3, "m³ de volume"], [space.estimatedFloorAreaM2, "m² de área de piso"]] as const) {
-            const part = document.createElement("span");
-            const strong = document.createElement("b");
-            strong.textContent = formatNumber(value);
-            part.append(strong, " " + unit);
-            values.append(part);
-          }
-          totals.append(label, values);
-        };
-        // Inventory table: quantity, height × width × depth (A × L × P), stackable and volume of each line.
-        const wrap = document.createElement("div");
-        wrap.className = "invwrap";
-        const table = document.createElement("table");
-        table.className = "inventory";
-        table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Pode ser empilhado">Empilha</th><th>Volume</th></tr></thead>';
-        const body = document.createElement("tbody");
-        for (const item of data.items ?? []) {
-          const name = categoryLabel(item.category);
-          const tr = document.createElement("tr");
-          const makeInput = (value: number, labelText: string, min: string, step: string) => {
-            const input = document.createElement("input");
-            input.type = "number"; input.inputMode = "decimal"; input.min = min; input.step = step; input.value = String(value);
-            input.setAttribute("aria-label", labelText + " de " + name);
-            return input;
-          };
-          const quantity = makeInput(item.quantity, "Quantidade", "0", "1");
-          quantity.inputMode = "numeric";
-          // Largura = longest side on the floor, profundidade = the other one, altura = height.
-          const height = makeInput(item.dimensionsM.height, "Altura em metros", "0.01", "0.01");
-          const length = makeInput(item.dimensionsM.length, "Largura em metros", "0.01", "0.01");
-          const width = makeInput(item.dimensionsM.width, "Profundidade em metros", "0.01", "0.01");
-          const stackable = document.createElement("input");
-          stackable.type = "checkbox";
-          stackable.checked = item.stackable === true;
-          stackable.setAttribute("aria-label", "Pode empilhar " + name);
-          edits.push({ quantity, length, width, height, stackable });
-          const volumeLabel = document.createElement("span");
-          volumeLabel.className = "itemvol";
-          itemVolumes.push(volumeLabel);
-          for (const field of [quantity, length, width, height, stackable]) field.addEventListener("input", refreshTotals);
-          const nameCell = document.createElement("th");
-          nameCell.scope = "row";
-          nameCell.textContent = name;
-          tr.append(nameCell);
-          const labels = ["Qtd.", "A (m)", "L (m)", "P (m)", "Empilha", "Volume"];
-          [quantity, height, length, width, stackable, volumeLabel].forEach((element, i) => {
-            const td = document.createElement("td");
-            td.dataset.label = labels[i];
-            if (element === stackable) td.className = "check";
-            td.append(element);
-            tr.append(td);
-          });
-          body.append(tr);
-        }
-        table.append(body);
-        wrap.append(table);
-        const legend = document.createElement("p");
-        legend.className = "muted legend";
-        legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P.";
-        result.append(wrap, legend);
-        refreshTotals();
-        result.append(totals);
-        const confirm = document.createElement("button");
-        confirm.className = "primary wide";
-        confirm.textContent = "Confirmar itens e ver o box ideal →";
-        confirm.addEventListener("click", async () => {
-          confirm.disabled = true;
-          confirm.textContent = "Recalculando...";
-          try {
-            const items = editedItems();
-            const reviewed = await fetch(apiBase.replace(/\/$/, "") + "/v1/estimates/" + encodeURIComponent(data.estimateId) + "/review", {
-              method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ items }),
-            });
-            const finalData = await readJson(reviewed);
-            if (!reviewed.ok) throw new Error(finalData.message || finalData.error || "Não foi possível confirmar os itens.");
-            result.textContent = "";
-            const card = document.createElement("div");
-            card.className = "resultbox";
-            const title = document.createElement("strong");
-            title.textContent = finalData.recommendation?.box.label ?? "Encaminhar para atendimento";
-            const confidence = document.createElement("div");
-            confidence.className = "line";
-            confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
-            card.append(title, spaceComparison(finalData), confidence, itemsSummary(finalData.items ?? []));
-            result.append(card);
-            for (const warning of finalData.warnings ?? []) {
-              const note = document.createElement("div");
-              note.className = "notice";
-              note.textContent = warning;
-              result.append(note);
-            }
-            this.dispatchEvent(new CustomEvent("space-estimate-created", { detail: finalData, bubbles: true, composed: true }));
-          } catch (error) {
-            confirm.disabled = false;
-            confirm.textContent = "Tentar novamente";
-            const note = document.createElement("div");
-            note.className = "notice";
-            note.textContent = error instanceof Error ? error.message : "Falha ao confirmar";
-            result.append(note);
-          }
-        });
-        result.append(confirm);
-        for (const warning of data.warnings ?? []) {
-          const note = document.createElement("div");
-          note.className = "notice";
-          note.textContent = warning;
-          result.append(note);
-        }
+        await this.runAnalysis(result, photos);
       } catch (error) {
         result.textContent = error instanceof Error ? error.message : "Não foi possível calcular.";
+      } finally {
+        analyze.disabled = false;
       }
     });
+  }
+
+  /** Says who analyzes the photos: the demo (sample items) or the external AI provider. */
+  private async showProvider(): Promise<void> {
+    if (!this.getAttribute("api-base")) return;
+    try {
+      const response = await fetch(this.api("/v1/meta"));
+      if (!response.ok) return;
+      const meta = await response.json();
+      const hours = Number(meta.photoRetentionHours) || 24;
+      const kept = "As fotos ficam guardadas de forma privada e são excluídas automaticamente depois de " + hours + " horas.";
+      const provider = PROVIDER_NAMES[meta.visionProvider];
+      this.root.querySelector(".privacy")!.textContent = provider
+        ? "As imagens são analisadas por inteligência artificial (" + provider + ") só para esta estimativa. " + kept
+        : "Ambiente de demonstração: a análise mostra itens de exemplo, não os das suas fotos. " + kept;
+    } catch {
+      // Keep the generic notice.
+    }
+  }
+
+  /** Sends the uploaded photos for analysis. A failure keeps the photos so the customer can retry or list the items by hand. */
+  private async runAnalysis(result: Element, photos: Photo[]): Promise<void> {
+    result.textContent = "Analisando as imagens... pode levar até 1 minuto.";
+    let status = 0;
+    let data: any;
+    try {
+      const response = await fetch(this.api("/v1/estimates"), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tenantId: this.getAttribute("tenant-id"), consentAccepted: true, photos }),
+      });
+      status = response.status;
+      data = await readJson(response);
+    } catch {
+      data = { message: "Sem conexão com o serviço. Confira a internet e tente de novo." };
+    }
+    if (status >= 200 && status < 300) return this.showReview(result, data, "ai");
+    // Requests the customer must fix (expired photos, limits, session) are not retried.
+    if (status >= 400 && status < 500) throw new Error(data.message || data.error || "A API recusou a estimativa.");
+    this.showFailure(result, photos, data);
+  }
+
+  private showFailure(result: Element, photos: Photo[], data: any): void {
+    result.replaceChildren();
+    const box = document.createElement("div");
+    box.className = "failbox";
+    box.setAttribute("role", "alert");
+    const title = document.createElement("strong");
+    title.textContent = "Não conseguimos analisar as fotos agora.";
+    const text = document.createElement("div");
+    text.textContent = data.estimateId
+      ? "Você pode tentar de novo ou montar a lista à mão: o cálculo do box funciona do mesmo jeito."
+      : (data.message || "O serviço não respondeu a tempo.") + " Suas fotos continuam enviadas; tente de novo.";
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const retry = document.createElement("button");
+    retry.className = "primary";
+    retry.textContent = "Tentar de novo";
+    retry.addEventListener("click", async () => {
+      retry.disabled = true;
+      try { await this.runAnalysis(result, photos); }
+      catch (error) { result.textContent = error instanceof Error ? error.message : "Não foi possível calcular."; }
+    });
+    actions.append(retry);
+    if (data.estimateId) {
+      const manual = document.createElement("button");
+      manual.className = "secondary";
+      manual.textContent = "Preencher a lista à mão";
+      manual.addEventListener("click", () => this.showReview(result, { estimateId: data.estimateId, items: [], warnings: [] }, "manual"));
+      actions.append(manual);
+    }
+    box.append(title, text, actions);
+    result.append(box);
+    box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  /** Review table: the customer corrects, adds and removes items, then confirms to get the recommended box. */
+  private showReview(result: Element, data: any, mode: "ai" | "manual"): void {
+    result.replaceChildren();
+    const found: any[] = data.items ?? [];
+    const heading = document.createElement("p");
+    heading.className = "line";
+    heading.textContent = mode === "manual"
+      ? "Monte a lista do que vai guardar, começando pelos itens maiores. Ao escolher um nome sugerido, preenchemos as medidas típicas."
+      : found.length
+        ? "Confira a lista sugerida. Corrija quantidades e medidas, marque o que pode ser empilhado e inclua o que não apareceu nas fotos."
+        : "Não identificamos itens para guardar nas fotos. Adicione os itens abaixo ou tente novas fotos, com mais luz e o cômodo inteiro.";
+    result.append(heading);
+    heading.scrollIntoView({ block: "start", behavior: "smooth" });
+    const rows: ReviewRow[] = [];
+    const totals = document.createElement("div");
+    totals.className = "totals";
+    totals.setAttribute("role", "status");
+    totals.setAttribute("aria-live", "polite");
+    const editedItems = () => rows.map((row) => ({
+      ...row.base,
+      category: row.name ? row.name.value.trim().replace(/\s+/g, " ") : row.base.category,
+      quantity: Number(row.quantity.value) || 0, stackable: row.stackable.checked,
+      dimensionsM: { length: Number(row.length.value) || 0, width: Number(row.width.value) || 0, height: Number(row.height.value) || 0 },
+    }));
+    const refreshTotals = () => {
+      const items = editedItems();
+      items.forEach((item: any, index: number) => { rows[index]!.volume.textContent = formatNumber(itemVolumeM3(item)) + " m³"; });
+      const space = estimateSpace(items);
+      totals.replaceChildren();
+      const label = document.createElement("span");
+      label.className = "totlabel";
+      label.textContent = "Total dos seus itens";
+      const values = document.createElement("span");
+      values.className = "totvalues";
+      for (const [value, unit] of [[space.totalVolumeM3, "m³ de volume"], [space.estimatedFloorAreaM2, "m² de área de piso"]] as const) {
+        const part = document.createElement("span");
+        const strong = document.createElement("b");
+        strong.textContent = formatNumber(value);
+        part.append(strong, " " + unit);
+        values.append(part);
+      }
+      totals.append(label, values);
+    };
+    // Inventory table: quantity, height × width × depth (A × L × P), stackable and volume of each line.
+    const wrap = document.createElement("div");
+    wrap.className = "invwrap";
+    const table = document.createElement("table");
+    table.className = "inventory";
+    table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Pode ser empilhado">Empilha</th><th>Volume</th><th aria-label="Remover"></th></tr></thead>';
+    const body = document.createElement("tbody");
+    const addRow = (item: any | null): ReviewRow => {
+      const added = !item;
+      const base = item ?? { category: "", quantity: 1, dimensionsM: { length: 0, width: 0, height: 0 }, confidence: 1, stackable: false, evidence: "adicionado pelo cliente" };
+      const label = added ? "item novo" : categoryLabel(base.category);
+      const tr = document.createElement("tr");
+      const makeInput = (value: number, labelText: string, min: string, step: string) => {
+        const input = document.createElement("input");
+        input.type = "number"; input.inputMode = "decimal"; input.min = min; input.step = step; input.value = value ? String(value) : "";
+        input.setAttribute("aria-label", labelText + " de " + label);
+        return input;
+      };
+      const quantity = makeInput(base.quantity, "Quantidade", "0", "1");
+      quantity.inputMode = "numeric";
+      // Largura = longest side on the floor, profundidade = the other one, altura = height.
+      const height = makeInput(base.dimensionsM.height, "Altura em metros", "0.01", "0.01");
+      const length = makeInput(base.dimensionsM.length, "Largura em metros", "0.01", "0.01");
+      const width = makeInput(base.dimensionsM.width, "Profundidade em metros", "0.01", "0.01");
+      const stackable = document.createElement("input");
+      stackable.type = "checkbox";
+      stackable.checked = base.stackable === true;
+      stackable.setAttribute("aria-label", "Pode empilhar " + label);
+      const volume = document.createElement("span");
+      volume.className = "itemvol";
+      const nameCell = document.createElement("th");
+      nameCell.scope = "row";
+      let name: HTMLInputElement | null = null;
+      if (added) {
+        name = document.createElement("input");
+        name.type = "text"; name.className = "nameinput"; name.maxLength = 80; name.placeholder = "Nome do item";
+        name.setAttribute("list", "typical-items");
+        name.setAttribute("aria-label", "Nome do item novo");
+        // Choosing a suggested name fills its typical measures until the customer types their own.
+        let measured = false;
+        for (const field of [height, length, width]) field.addEventListener("input", () => { measured = true; });
+        name.addEventListener("input", () => {
+          const typical = findTypicalItem(name!.value);
+          if (!typical || measured) return;
+          height.value = String(typical.height); length.value = String(typical.length); width.value = String(typical.width);
+          stackable.checked = typical.stackable;
+          refreshTotals();
+        });
+        nameCell.append(name);
+      } else {
+        nameCell.textContent = label;
+      }
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.textContent = "×"; remove.title = "Remover";
+      remove.setAttribute("aria-label", "Remover " + label);
+      const row: ReviewRow = { base, name, quantity, height, length, width, stackable, volume, row: tr };
+      remove.addEventListener("click", () => {
+        rows.splice(rows.indexOf(row), 1);
+        tr.remove();
+        refreshTotals();
+        recheck();
+        addButton.focus();
+      });
+      for (const field of [quantity, length, width, height, stackable]) field.addEventListener("input", refreshTotals);
+      for (const field of [name, quantity, height, length, width]) field?.addEventListener("input", recheck);
+      tr.append(nameCell);
+      const labels = ["Qtd.", "A (m)", "L (m)", "P (m)", "Empilha", "Volume", ""];
+      const classes = ["num", "num", "num", "num", "check", "vol", "del"];
+      [quantity, height, length, width, stackable, volume, remove].forEach((element, i) => {
+        const td = document.createElement("td");
+        td.dataset.label = labels[i];
+        td.className = classes[i]!;
+        td.append(element);
+        tr.append(td);
+      });
+      body.append(tr);
+      rows.push(row);
+      return row;
+    };
+    for (const item of found) addRow(item);
+    if (!found.length) addRow(null);
+    table.append(body);
+    wrap.append(table);
+    const addButton = document.createElement("button");
+    addButton.type = "button";
+    addButton.className = "secondary addrow";
+    addButton.textContent = "+ Adicionar item";
+    addButton.addEventListener("click", () => {
+      const row = addRow(null);
+      refreshTotals();
+      row.name!.focus();
+    });
+    const legend = document.createElement("p");
+    legend.className = "muted legend";
+    legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P.";
+    result.append(wrap, addButton, legend);
+    refreshTotals();
+    result.append(totals);
+    const problem = document.createElement("div");
+    problem.className = "formerror";
+    problem.setAttribute("role", "alert");
+    problem.hidden = true;
+    // Same rules as the API: a name, a whole quantity and measures between 0 and 20 m on every line.
+    const validate = (): string | null => {
+      for (const row of rows) for (const field of [row.name, row.quantity, row.height, row.length, row.width]) field?.removeAttribute("aria-invalid");
+      if (!rows.length) return "Adicione ao menos um item.";
+      const mark = (fields: Array<HTMLInputElement | null>) => { for (const field of fields) field?.setAttribute("aria-invalid", "true"); };
+      const unnamed = rows.filter((row) => row.name && !row.name.value.trim());
+      if (unnamed.length) { mark(unnamed.map((row) => row.name)); return "Dê um nome a cada item novo ou remova a linha."; }
+      const badQuantity = rows.filter((row) => { const q = Number(row.quantity.value); return !Number.isInteger(q) || q < 0 || q > 1000; });
+      if (badQuantity.length) { mark(badQuantity.map((row) => row.quantity)); return "As quantidades devem ser números inteiros."; }
+      const badSize = rows.flatMap((row) => [row.height, row.length, row.width]).filter((field) => { const v = Number(field.value); return !(v > 0 && v <= 20); });
+      if (badSize.length) { mark(badSize); return "Preencha A, L e P de cada item, em metros (por exemplo 0,8)."; }
+      if (rows.every((row) => Number(row.quantity.value) === 0)) { mark(rows.map((row) => row.quantity)); return "Informe a quantidade de ao menos um item."; }
+      return null;
+    };
+    // After a failed confirmation, the message and the marks follow the customer's corrections.
+    function recheck(): void {
+      if (problem.hidden) return;
+      const message = validate();
+      problem.hidden = !message;
+      problem.textContent = message ?? "";
+    }
+    const confirm = document.createElement("button");
+    confirm.className = "primary wide";
+    confirm.textContent = "Confirmar itens e ver o box ideal →";
+    confirm.addEventListener("click", async () => {
+      const message = validate();
+      problem.hidden = !message;
+      problem.textContent = message ?? "";
+      if (message) return;
+      confirm.disabled = true;
+      confirm.textContent = "Recalculando...";
+      try {
+        const items = editedItems();
+        const reviewed = await fetch(this.api("/v1/estimates/" + encodeURIComponent(data.estimateId) + "/review"), {
+          method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ items }),
+        });
+        const finalData = await readJson(reviewed);
+        if (!reviewed.ok) throw new Error(finalData.message || finalData.error || "Não foi possível confirmar os itens.");
+        this.showResult(result, finalData);
+      } catch (error) {
+        confirm.disabled = false;
+        confirm.textContent = "Tentar novamente";
+        problem.hidden = false;
+        problem.textContent = error instanceof Error ? error.message : "Falha ao confirmar";
+      }
+    });
+    result.append(problem, confirm);
+    for (const warning of data.warnings ?? []) {
+      const note = document.createElement("div");
+      note.className = "notice";
+      note.textContent = warning;
+      result.append(note);
+    }
+  }
+
+  private showResult(result: Element, finalData: any): void {
+    result.textContent = "";
+    const card = document.createElement("div");
+    card.className = "resultbox";
+    const title = document.createElement("strong");
+    title.textContent = finalData.recommendation?.box.label ?? "Encaminhar para atendimento";
+    const confidence = document.createElement("div");
+    confidence.className = "line";
+    confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
+    card.append(title, spaceComparison(finalData), confidence, itemsSummary(finalData.items ?? []));
+    result.append(card);
+    for (const warning of finalData.warnings ?? []) {
+      const note = document.createElement("div");
+      note.className = "notice";
+      note.textContent = warning;
+      result.append(note);
+    }
+    this.dispatchEvent(new CustomEvent("space-estimate-created", { detail: finalData, bubbles: true, composed: true }));
   }
 }
 if (!customElements.get("space-estimator")) customElements.define("space-estimator", SpaceEstimatorElement);
