@@ -8,7 +8,7 @@
       "functions": {
         "src/index.ts": {
           "maxDuration": 60,
-          "includeFiles": "migrations/**/*.sql"
+          "includeFiles": ["migrations/**/*.sql", "package.json"]
         }
       },
       "installCommand": "cd ../.. && npx --yes pnpm@10.0.0 install --filter @espaco/api... --frozen-lockfile"
