@@ -4,7 +4,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./openai.js": "./src/openai.ts"
+    "./openai.js": "./src/openai.ts",
+    "./anthropic.js": "./src/anthropic.ts",
+    "./prompt.js": "./src/prompt.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -14,6 +16,7 @@
     "typescript": "^5.8.3"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
     "@espaco/estimation": "workspace:*"
   }
 }

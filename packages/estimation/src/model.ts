@@ -8,6 +8,8 @@ export interface DetectedItem {
 export interface VisionAnalysis {
   provider: string; model: string; promptVersion: string;
   items: DetectedItem[]; confidence: Confidence; warnings: string[];
+  /** Tokens billed by the AI provider for this analysis (audit only, to track cost per estimate). */
+  usage?: { inputTokens: number; outputTokens: number };
 }
 export interface StorageBox {
   id: string; label: string; usableLengthM: number; usableWidthM: number;

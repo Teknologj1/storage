@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { ALGORITHM_VERSION, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
 import { DemoVisionProvider, type VisionAnalysisProvider } from "@espaco/vision-provider";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
+import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco/vision-provider/anthropic.js";
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
 import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv } from "./config.js";
@@ -136,12 +137,16 @@ function visionMode(): string {
 
 async function createServices(): Promise<Services> {
   const providerMode = visionMode();
-  if (providerMode !== "demo" && providerMode !== "openai") {
-    throw new StartupError("vision_provider_invalid", 'VISION_PROVIDER deve ser "demo" ou "openai".');
+  if (providerMode !== "demo" && providerMode !== "openai" && providerMode !== "anthropic") {
+    throw new StartupError("vision_provider_invalid", 'VISION_PROVIDER deve ser "demo", "openai" ou "anthropic".');
   }
   const openaiKey = readEnv(ENV.openaiKey);
   if (providerMode === "openai" && !openaiKey) {
     throw new StartupError("openai_key_missing", "VISION_PROVIDER=openai exige OPENAI_API_KEY no serviço da API.");
+  }
+  const anthropicKey = readEnv(ENV.anthropicKey);
+  if (providerMode === "anthropic" && !anthropicKey) {
+    throw new StartupError("anthropic_key_missing", "VISION_PROVIDER=anthropic exige ANTHROPIC_API_KEY no serviço da API.");
   }
 
   const databaseUrl = readEnv(ENV.databaseUrl) ?? (isVercel ? undefined : LOCAL_DATABASE_URL);
@@ -184,13 +189,16 @@ async function createServices(): Promise<Services> {
     throw error instanceof StartupError ? error : new StartupError("storage_error", "Falha ao preparar o armazenamento de imagens.");
   }
 
+  const readPhoto = async (tenantId: string, assetId: string) => {
+    const asset = await store.getAsset(tenantId, assetId);
+    if (!asset) throw new Error("photo_asset_not_found");
+    return images.read(asset);
+  };
   const vision: VisionAnalysisProvider = providerMode === "openai"
-    ? new OpenAIVisionProvider(openaiKey!, readEnv(ENV.openaiModel) ?? "gpt-5.4-mini", async (tenantId, assetId) => {
-      const asset = await store.getAsset(tenantId, assetId);
-      if (!asset) throw new Error("photo_asset_not_found");
-      return images.read(asset);
-    })
-    : new DemoVisionProvider();
+    ? new OpenAIVisionProvider(openaiKey!, readEnv(ENV.openaiModel) ?? "gpt-5.4-mini", readPhoto)
+    : providerMode === "anthropic"
+      ? new AnthropicVisionProvider(anthropicKey!, readEnv(ENV.anthropicModel) ?? DEFAULT_ANTHROPIC_VISION_MODEL, readPhoto)
+      : new DemoVisionProvider();
   return { store, images, auth, vision, providerMode };
 }
 
@@ -704,7 +712,9 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
       payload: { assetIds: photos.map((photo) => photo.assetId), retentionHours: PHOTO_RETENTION_HOURS },
     });
     try {
+      const startedAt = Date.now();
       const analysis = await vision.analyze({ tenantId, photos });
+      const durationMs = Date.now() - startedAt;
       const boxes = await store.getBoxes(tenantId);
       const provisional = recommendBox(estimateId, analysis, boxes);
       const { recommendation: _notExposedBeforeReview, ...draft } = provisional;
@@ -715,7 +725,10 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
       await store.updateEstimate(estimateId, analysis, result);
       await appendAudit(store, {
         estimateId, tenantId, type: "vision.completed", actor: "system",
-        payload: { provider: analysis.provider, model: analysis.model, promptVersion: analysis.promptVersion, confidence: analysis.confidence },
+        payload: {
+          provider: analysis.provider, model: analysis.model, promptVersion: analysis.promptVersion, confidence: analysis.confidence,
+          itemCount: analysis.items.length, durationMs, inputTokens: analysis.usage?.inputTokens ?? null, outputTokens: analysis.usage?.outputTokens ?? null,
+        },
       });
       return reply.code(201).send(result);
     } catch (error) {
