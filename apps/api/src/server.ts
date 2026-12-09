@@ -34,7 +34,10 @@ const imageStorage = supabaseUrl && supabaseServerKey
   : process.env.VERCEL
     ? (() => { throw new Error("SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) are required in the Vercel environment"); })()
     : new LocalImageStorage(process.env.UPLOAD_DIR);
-await store.init(await readFile(new URL("../migrations/001_init.sql", import.meta.url), "utf8"));
+await store.init(await readFile(new URL(
+  process.env.VERCEL ? "./migrations/001_init.sql" : "../migrations/001_init.sql",
+  import.meta.url,
+), "utf8"));
 const demoBoxes: StorageBox[] = [
   { id: "box-p", label: "Box P · 3 m²", usableLengthM: 1.5, usableWidthM: 2, usableHeightM: 2.5, doorWidthM: 0.9, doorHeightM: 2, available: true },
   { id: "box-m", label: "Box M · 6 m²", usableLengthM: 2, usableWidthM: 3, usableHeightM: 2.5, doorWidthM: 1.2, doorHeightM: 2, available: true },
