@@ -7,7 +7,6 @@
       "entrypoint": "src/index.ts",
       "functions": {
         "src/index.ts": {
-          "maxDuration": 60,
           "includeFiles": "{migrations/**/*.sql,package.json}"
         }
       },
