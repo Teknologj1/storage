@@ -1,3 +1,4 @@
+import { categoryLabel, confidenceLabel, formatNumber, statusLabel } from "@espaco/estimation";
 async function videoToFrames(file: File): Promise<Blob[]> {
  const url=URL.createObjectURL(file);const video=document.createElement("video");video.muted=true;video.playsInline=true;try{await new Promise<void>((resolve,reject)=>{video.onloadedmetadata=()=>resolve();video.onerror=()=>reject(new Error("Este formato de vídeo não pôde ser lido neste navegador."));video.src=url});if(!Number.isFinite(video.duration)||video.duration>60)throw new Error("Use vídeos de até 60 segundos.");const count=Math.min(8,Math.max(2,Math.ceil(video.duration/5)));const canvas=document.createElement("canvas");const scale=Math.min(1,1280/video.videoWidth);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);const frames:Blob[]=[];for(let i=0;i<count;i++){const time=video.duration*(i+1)/(count+1);await new Promise<void>((resolve,reject)=>{video.onseeked=()=>resolve();video.onerror=()=>reject(new Error("Falha ao percorrer o vídeo."));video.currentTime=time});const context=canvas.getContext("2d");if(!context)throw new Error("Não foi possível ler quadros do vídeo.");context.drawImage(video,0,0,canvas.width,canvas.height);frames.push(await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Falha ao gerar quadro.")),"image/jpeg",0.86)))}return frames}finally{URL.revokeObjectURL(url);video.removeAttribute("src");video.load()}}
 const UPLOAD_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -47,6 +48,8 @@ class SpaceEstimatorElement extends HTMLElement {
       '.panel.open{display:flex;flex-direction:column}.head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #e4eae5;font-weight:700}' +
       '.close{border:0;background:transparent;font-size:22px;cursor:pointer;color:#65736d}.body{padding:18px;overflow:auto}h2{font-size:21px;margin:0 0 6px}.muted{color:#65736d;font-size:13px}' +
       '.drop{margin:16px 0;border:1px dashed #a9c1b0;border-radius:12px;padding:22px;text-align:center;background:#f8faf7}.files{font-size:12px;color:#65736d;margin:8px 0}' +
+      '.pick{display:inline-block;border:1px solid #185c46;border-radius:8px;padding:9px 13px;color:#185c46;font-weight:700;cursor:pointer;background:#fff}.pick:focus-within{outline:2px solid #185c46;outline-offset:2px}' +
+      '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.consentline{display:block;margin:10px 0 14px}' +
       '.primary{border:0;border-radius:8px;padding:10px 13px;background:#185c46;color:white;font-weight:700;cursor:pointer}.notice{margin:12px 0;padding:10px;border-radius:8px;background:#fff6e9;color:#76542e;font-size:12px}' +
       '.resultbox{margin:12px 0;padding:15px;border-radius:12px;background:#edf5ee}.resultbox strong{font-size:20px}.line{padding:5px 0}' +
       '</style>' +
@@ -54,7 +57,7 @@ class SpaceEstimatorElement extends HTMLElement {
       '<section class="panel" aria-label="Estimativa de espaço">' +
       '<div class="head"><span>Encontre seu box ideal</span><button class="close" aria-label="Fechar">×</button></div>' +
       '<div class="body"><h2>Envie fotos dos itens</h2><div class="muted">Envie fotos ou vídeo curto (até 60 s). Do vídeo, extraímos até 8 quadros no seu navegador. Você revisará os itens antes da recomendação.</div>' +
-      '<div class="drop"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple><div class="files">Nenhuma foto selecionada</div><label class="line"><input class="consent" type="checkbox"> Autorizo o processamento temporário das fotos ou quadros extraídos dos vídeos para esta estimativa.</label><button class="primary analyze">Estimar meu espaço</button></div>' +
+      '<div class="drop"><label class="pick"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>Escolher fotos ou vídeo</label><div class="files">Nenhuma foto selecionada</div><label class="line consentline"><input class="consent" type="checkbox"> Autorizo o processamento temporário das fotos ou quadros extraídos dos vídeos para esta estimativa.</label><button class="primary analyze">Estimar meu espaço</button></div>' +
       '<div class="notice">As fotos ficam no armazenamento deste produto por até 24 horas. Se um provedor externo de IA estiver habilitado, ele processará as imagens. O ambiente padrão usa análise demonstrativa.</div><div class="result"></div></div></section>';
 
     const panel = this.root.querySelector(".panel")!;
@@ -62,13 +65,17 @@ class SpaceEstimatorElement extends HTMLElement {
     this.root.querySelector(".close")!.addEventListener("click", () => panel.classList.remove("open"));
     const input = this.root.querySelector('input[type="file"]') as HTMLInputElement;
     input.addEventListener("change", () => {
-      this.root.querySelector(".files")!.textContent = (input.files?.length ?? 0) + " foto(s) selecionada(s)";
+      const selected = [...(input.files ?? [])];
+      const videos = selected.filter((file) => file.type.startsWith("video/")).length;
+      const photos = selected.length - videos;
+      const parts = [photos ? photos + (photos === 1 ? " foto" : " fotos") : "", videos ? videos + (videos === 1 ? " vídeo" : " vídeos") : ""].filter(Boolean);
+      this.root.querySelector(".files")!.textContent = parts.length ? (selected.length === 1 ? "Arquivo selecionado: " : "Arquivos selecionados: ") + parts.join(" e ") : "Nenhuma foto selecionada";
     });
     this.root.querySelector(".analyze")!.addEventListener("click", async () => {
       const files = [...(input.files ?? [])];
       const result = this.root.querySelector(".result")!;
       if (!this.getAttribute("tenant-id") || files.length < 1 || files.length > 8) {
-        result.textContent = "Informe o tenant e selecione fotos ou um vídeo compatível.";
+        result.textContent = files.length > 8 ? "Selecione no máximo oito fotos." : "Selecione fotos ou um vídeo compatível.";
         return;
       }
       if (!(this.root.querySelector(".consent") as HTMLInputElement).checked) {
@@ -77,7 +84,7 @@ class SpaceEstimatorElement extends HTMLElement {
       }
       const apiBase = this.getAttribute("api-base");
       if (!apiBase) {
-        result.textContent = "Configure api-base para conectar o serviço.";
+        result.textContent = "Configure o atributo api-base para conectar o serviço.";
         return;
       }
       result.textContent = "Preparando fotos e quadros do vídeo...";
@@ -110,8 +117,11 @@ class SpaceEstimatorElement extends HTMLElement {
         result.textContent = "";
         const heading = document.createElement("p");
         heading.className = "line";
-        heading.textContent = "Revise o inventário sugerido. As quantidades podem ser corrigidas antes da recomendação.";
-        result.append(heading);
+        heading.textContent = "Revise o inventário sugerido. Quantidades e medidas podem ser corrigidas antes da recomendação.";
+        const legend = document.createElement("p");
+        legend.className = "muted";
+        legend.textContent = "Em cada item: quantidade, comprimento, largura e altura (em metros).";
+        result.append(heading, legend);
         const edits: Array<{ quantity: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement; height: HTMLInputElement }> = [];
         for (const item of data.items ?? []) {
           const row = document.createElement("div");
@@ -121,11 +131,11 @@ class SpaceEstimatorElement extends HTMLElement {
           row.style.flexWrap = "wrap";
           row.style.gap = "7px";
           const label = document.createElement("strong");
-          label.textContent = item.category.replace(/_/g, " ");
+          label.textContent = categoryLabel(item.category);
           const makeInput = (value: number, labelText: string, min: string, step: string) => {
             const input = document.createElement("input");
             input.type = "number"; input.min = min; input.step = step; input.value = String(value);
-            input.setAttribute("aria-label", labelText + " de " + item.category);
+            input.setAttribute("aria-label", labelText + " de " + categoryLabel(item.category));
             input.title = labelText; input.style.width = "62px";
             return input;
           };
@@ -160,10 +170,10 @@ class SpaceEstimatorElement extends HTMLElement {
             title.textContent = finalData.recommendation?.box.label ?? "Encaminhar para atendimento";
             const summary = document.createElement("div");
             summary.className = "line";
-            summary.textContent = "Volume estimado: " + Number(finalData.totalVolumeM3).toFixed(2) + " m³ · Área de piso: " + Number(finalData.estimatedFloorAreaM2).toFixed(2) + " m²";
+            summary.textContent = "Volume estimado: " + formatNumber(finalData.totalVolumeM3) + " m³ · Área de piso: " + formatNumber(finalData.estimatedFloorAreaM2) + " m²";
             const confidence = document.createElement("div");
             confidence.className = "line";
-            confidence.textContent = "Confiança: " + finalData.confidence + " · " + finalData.status;
+            confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
             card.append(title, summary, confidence);
             result.append(card);
             for (const warning of finalData.warnings ?? []) {
