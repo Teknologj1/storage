@@ -1,4 +1,4 @@
-import { formatNumber, statusLabel } from "@espaco/estimation";
+import { boxFloorAreaM2, boxVolumeM3, formatNumber, statusLabel } from "@espaco/estimation";
 const API = "/api";
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
@@ -50,8 +50,8 @@ document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventL
 function renderBoxes(): void {
   $("#boxCount").textContent = String(boxes.length);
   $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span></td><td>' +
-    meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(b.usableLengthM * b.usableWidthM, 1) +
-    ' m²</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
+    meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
+    ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
     (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
     (b.available ? "Pausar" : "Ativar") + '</button></td></tr>').join("");
   document.querySelectorAll<HTMLButtonElement>(".toggle").forEach((button) => button.addEventListener("click", async () => {
@@ -59,11 +59,16 @@ function renderBoxes(): void {
     await saveBoxes();
   }));
 }
+/** Recommended box with its usable floor area and volume. */
+function boxCell(e: any): string {
+  const box = e.recommendation?.box;
+  if (!box) return "Atendimento";
+  return '<strong>' + esc(box.label) + '</strong><small>' + formatNumber(boxFloorAreaM2(box), 1) + ' m² · ' + formatNumber(boxVolumeM3(box), 1) + ' m³</small>';
+}
 function renderHistory(): void {
   const rows = estimates.map((e) => '<tr><td>' + esc(e.estimateId.slice(0, 8)) + '</td><td>' +
-    (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + e.items.length + '</td><td>' + formatNumber(e.totalVolumeM3) +
-    ' m³</td><td>' + formatNumber(e.estimatedFloorAreaM2) + ' m²</td><td>' +
-    esc(e.recommendation?.box.label ?? "Atendimento") + '</td><td>' + esc(statusLabel(e.status)) + '</td></tr>').join("");
+    (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + e.items.length + '</td><td>' + formatNumber(e.estimatedFloorAreaM2) +
+    ' m²</td><td>' + formatNumber(e.totalVolumeM3) + ' m³</td><td>' + boxCell(e) + '</td><td>' + esc(statusLabel(e.status)) + '</td></tr>').join("");
   $("#historyRows").innerHTML = rows || '<tr><td colspan="7" class="muted">Nenhuma estimativa registrada.</td></tr>';
 }
 function renderHome(): void {
@@ -72,8 +77,8 @@ function renderHome(): void {
   $("#recommendedCount").textContent = String(estimates.filter((e) => e.status === "recommended").length);
   // The API lists estimates newest first.
   const rows = estimates.slice(0, 5).map((e) => '<tr><td>' + esc(e.estimateId.slice(0, 8)) +
-    '</td><td>' + (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + formatNumber(e.totalVolumeM3) + ' m³</td><td>' +
-    esc(e.recommendation?.box.label ?? "Atendimento") + '</td><td><span class="badge">' + esc(statusLabel(e.status)) + '</span></td></tr>').join("");
+    '</td><td>' + (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + formatNumber(e.estimatedFloorAreaM2) + ' m² · ' +
+    formatNumber(e.totalVolumeM3) + ' m³</td><td>' + boxCell(e) + '</td><td><span class="badge">' + esc(statusLabel(e.status)) + '</span></td></tr>').join("");
   $("#recentRows").innerHTML = rows || '<tr><td colspan="5" class="muted">Nenhuma estimativa por enquanto.</td></tr>';
 }
 async function saveBoxes(): Promise<void> {
@@ -82,6 +87,14 @@ async function saveBoxes(): Promise<void> {
     renderBoxes(); renderHome();
   } catch (error) { handleFailure(error, "Falha ao salvar boxes"); }
 }
+// Live area and volume while a box is typed in.
+$("#boxForm").addEventListener("input", () => {
+  const data = new FormData($("#boxForm") as HTMLFormElement);
+  const [length, width, height] = ["length", "width", "height"].map((name) => Number(data.get(name)));
+  const preview = $("#boxPreview");
+  if (!(length! > 0 && width! > 0)) { preview.textContent = "Área e volume aparecem aqui."; return; }
+  preview.textContent = "Área " + formatNumber(length! * width!, 1) + " m²" + (height! > 0 ? " · Volume " + formatNumber(length! * width! * height!, 1) + " m³" : "");
+});
 $("#boxForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget as HTMLFormElement;
@@ -94,6 +107,7 @@ $("#boxForm").addEventListener("submit", async (event) => {
   };
   if (boxes.some((b) => b.id === box.id)) { alert("Já existe um box com esse ID."); return; }
   boxes.push(box); await saveBoxes(); form.reset();
+  $("#boxPreview").textContent = "Área e volume aparecem aqui.";
 });
 document.addEventListener("space-estimate-created", async () => {
   try {
