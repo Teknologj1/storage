@@ -7,3 +7,6 @@ data/
 **/.env.local
 **/.env.*.local
 !**/.env.example
+
+# Real customer photos used by the vision evaluation (pnpm avaliar-visao)
+eval/

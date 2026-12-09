@@ -8,6 +8,7 @@ import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
 import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco/vision-provider/anthropic.js";
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
 import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
+import { DEMO_BOXES } from "./demo-catalog.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
 import { PostgresStore, type EstimateRecord, type Membership } from "./persistence.js";
@@ -26,11 +27,6 @@ const DEFAULT_DAILY_ESTIMATE_LIMIT = 200;
 const TENANT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STARTUP_RETRY_MS = 5_000;
-const DEMO_BOXES: StorageBox[] = [
-  { id: "box-p", label: "Box P · 3 m²", usableLengthM: 1.5, usableWidthM: 2, usableHeightM: 2.5, doorWidthM: 0.9, doorHeightM: 2, available: true },
-  { id: "box-m", label: "Box M · 6 m²", usableLengthM: 2, usableWidthM: 3, usableHeightM: 2.5, doorWidthM: 1.2, doorHeightM: 2, available: true },
-  { id: "box-g", label: "Box G · 9 m²", usableLengthM: 3, usableWidthM: 3, usableHeightM: 2.8, doorWidthM: 1.5, doorHeightM: 2.4, available: true },
-];
 
 /** Routes live under /api. Accept a request whose /api prefix was already stripped by the platform. */
 export function normalizeApiPath(url = "/"): string {

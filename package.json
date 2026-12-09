@@ -8,7 +8,8 @@
     "dev": "pnpm --parallel --filter @espaco/api --filter @espaco/portal dev",
     "build": "pnpm --filter @espaco/portal build",
     "typecheck": "pnpm -r typecheck",
-    "test": "tsx --test apps/api/test/*.test.ts packages/estimation/test/*.test.ts packages/vision-provider/test/*.test.ts"
+    "test": "tsx --test apps/api/test/*.test.ts packages/estimation/test/*.test.ts packages/vision-provider/test/*.test.ts",
+    "avaliar-visao": "tsx apps/api/scripts/avaliar-visao.ts"
   },
   "devDependencies": {
     "typescript": "^5.8.3",
