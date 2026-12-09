@@ -58,7 +58,7 @@ class SpaceEstimatorElement extends HTMLElement {
       '<div class="head"><span>Encontre seu box ideal</span><button class="close" aria-label="Fechar">×</button></div>' +
       '<div class="body"><h2>Envie fotos dos itens</h2><div class="muted">Envie fotos ou vídeo curto (até 60 s). Do vídeo, extraímos até 8 quadros no seu navegador. Você revisará os itens antes da recomendação.</div>' +
       '<div class="drop"><label class="pick"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>Escolher fotos ou vídeo</label><div class="files">Nenhuma foto selecionada</div><label class="line consentline"><input class="consent" type="checkbox"> Autorizo o processamento temporário das fotos ou quadros extraídos dos vídeos para esta estimativa.</label><button class="primary analyze">Estimar meu espaço</button></div>' +
-      '<div class="notice">As fotos ficam no armazenamento deste produto por até 24 horas. Se um provedor externo de IA estiver habilitado, ele processará as imagens. O ambiente padrão usa análise demonstrativa.</div><div class="result"></div></div></section>';
+      '<div class="notice">As fotos ficam guardadas de forma privada e são excluídas automaticamente depois de 24 horas. Se um provedor externo de IA estiver habilitado, ele processará as imagens. O ambiente padrão usa análise demonstrativa.</div><div class="result"></div></div></section>';
 
     const panel = this.root.querySelector(".panel")!;
     this.root.querySelector(".launch")!.addEventListener("click", () => panel.classList.add("open"));

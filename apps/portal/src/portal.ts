@@ -1,22 +1,34 @@
 import { formatNumber, statusLabel } from "@espaco/estimation";
 const API = "/api";
-const TENANT = "demo-tenant";
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 let boxes: any[] = [];
 let estimates: any[] = [];
+/** Operation of the signed-in operator; the API checks it against the login. */
+let tenantId = "";
 /** Box measures without forced decimals: 1,5 · 2 · 2,5. */
 const meters = (value: number) => Number(value).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 
-async function api(path: string, init?: RequestInit): Promise<any> {
-  const response = await fetch(API + path, init);
+class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string | undefined, message: string) { super(message); }
+}
+async function api(path: string, init: RequestInit = {}): Promise<any> {
+  const headers = new Headers(init.headers);
+  if (tenantId) headers.set("x-tenant-id", tenantId);
+  const response = await fetch(API + path, { ...init, headers });
   const text = await response.text();
   let data: any;
   try { data = text ? JSON.parse(text) : {}; }
-  catch { throw new Error("A API respondeu de forma inesperada (HTTP " + response.status + ")."); }
-  if (!response.ok) throw new Error(data.message ?? data.error ?? "Falha na API (HTTP " + response.status + ")");
+  catch { throw new ApiError(response.status, undefined, "A API respondeu de forma inesperada (HTTP " + response.status + ")."); }
+  if (!response.ok) throw new ApiError(response.status, data.error, data.message ?? data.error ?? "Falha na API (HTTP " + response.status + ")");
   return data;
 }
+/** A 401 means the session ended: go back to the login screen. Other errors are shown where they happened. */
+function handleFailure(error: unknown, fallback: string): void {
+  if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+  alert(error instanceof Error ? error.message : fallback);
+}
+
 function go(view: string): void {
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
@@ -60,9 +72,9 @@ function renderHome(): void {
 }
 async function saveBoxes(): Promise<void> {
   try {
-    await api("/v1/boxes", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenantId: TENANT, boxes }) });
+    await api("/v1/boxes", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenantId, boxes }) });
     renderBoxes(); renderHome();
-  } catch (error) { alert(error instanceof Error ? error.message : "Falha ao salvar boxes"); }
+  } catch (error) { handleFailure(error, "Falha ao salvar boxes"); }
 }
 $("#boxForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -78,9 +90,71 @@ $("#boxForm").addEventListener("submit", async (event) => {
   boxes.push(box); await saveBoxes(); form.reset();
 });
 document.addEventListener("space-estimate-created", async () => {
-  estimates = await api("/v1/estimates?tenantId=" + encodeURIComponent(TENANT));
-  renderHome(); renderHistory();
+  try {
+    estimates = await api("/v1/estimates");
+    renderHome(); renderHistory();
+  } catch (error) { handleFailure(error, "Falha ao atualizar o histórico"); }
 });
+
+// ---------------------------------------------------------------------------
+// Session
+interface SessionInfo { user: { email: string }; tenant: { id: string; name: string; role: string } }
+
+function showLogin(message?: string): void {
+  tenantId = "";
+  document.body.classList.add("signed-out");
+  const error = $("#loginError");
+  error.hidden = !message;
+  error.textContent = message ?? "";
+  document.title = "Entrar · Boxly";
+  ($("#loginEmail") as HTMLInputElement).focus();
+}
+function applySession(session: SessionInfo): void {
+  tenantId = session.tenant.id;
+  document.body.classList.remove("signed-out");
+  $("#who").textContent = session.user.email;
+  $("#tenantName").textContent = session.tenant.name;
+  document.querySelector("space-estimator")?.setAttribute("tenant-id", tenantId);
+  const link = location.origin + "/estimar/?empresa=" + encodeURIComponent(tenantId);
+  ($("#customerLink") as HTMLInputElement).value = link;
+  $("#openLink").setAttribute("href", link);
+  go("home");
+}
+$("#loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const button = form.querySelector("button") as HTMLButtonElement;
+  const data = new FormData(form);
+  const email = String(data.get("email") ?? "").trim();
+  const password = String(data.get("password") ?? "");
+  if (!email || !password) { showLogin("Informe e-mail e senha."); return; }
+  button.disabled = true;
+  button.textContent = "Entrando...";
+  try {
+    const session = await api("/v1/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+    form.reset();
+    applySession(session);
+    await loadData();
+  } catch (error) {
+    showLogin(error instanceof Error ? error.message : "Não foi possível entrar.");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Entrar";
+  }
+});
+$("#logout").addEventListener("click", async () => {
+  await fetch(API + "/v1/auth/logout", { method: "POST" }).catch(() => undefined);
+  boxes = []; estimates = [];
+  showLogin();
+});
+$("#copyLink").addEventListener("click", async () => {
+  const input = $("#customerLink") as HTMLInputElement;
+  try { await navigator.clipboard.writeText(input.value); }
+  catch { input.select(); document.execCommand("copy"); }
+  $("#copyLink").textContent = "Copiado";
+  setTimeout(() => { $("#copyLink").textContent = "Copiar link"; }, 2000);
+});
+
 function showConnectionStatus(mode?: string, problem?: string): void {
   const banner = $("#connectionStatus");
   banner.className = "callout " + (mode ? "ready" : "error");
@@ -109,22 +183,35 @@ async function diagnose(error: unknown): Promise<string> {
   } catch { /* the API itself is unreachable */ }
   return error instanceof Error ? error.message : "Erro desconhecido.";
 }
-async function init(): Promise<void> {
-  const banner = $("#connectionStatus");
-  banner.textContent = "Conectando à API...";
+async function loadData(): Promise<void> {
+  $("#connectionStatus").textContent = "Carregando dados da operação...";
   try {
-    const [loadedBoxes, loadedEstimates, meta] = await Promise.all([
-      api("/v1/boxes?tenantId=" + encodeURIComponent(TENANT)),
-      api("/v1/estimates?tenantId=" + encodeURIComponent(TENANT)),
-      api("/v1/meta"),
-    ]);
+    const [loadedBoxes, loadedEstimates, meta] = await Promise.all([api("/v1/boxes"), api("/v1/estimates"), api("/v1/meta")]);
     boxes = loadedBoxes;
     estimates = loadedEstimates;
     renderBoxes(); renderHome();
     showConnectionStatus(meta.providerMode);
+    $("#modeNote").textContent = meta.providerMode === "openai"
+      ? "Modo atual: as fotos são analisadas por IA (OpenAI). O resultado é uma estimativa visual e deve ser revisado com o cliente."
+      : "Modo atual: o fluxo aceita fotos, mas o adaptador de visão ainda devolve inventário demonstrativo. Nenhuma foto é enviada para um sistema externo.";
   } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
     showConnectionStatus(undefined, await diagnose(error));
     $("#recentRows").innerHTML = '<tr><td colspan="5">A API não respondeu. Tente reconectar após conferir o ambiente.</td></tr>';
   }
+}
+async function init(): Promise<void> {
+  try {
+    applySession(await api("/v1/auth/session"));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      // 401: not signed in (no message needed). 403: signed in without access to any operation.
+      showLogin(error.status === 403 || error.code === "session_expired" ? error.message : undefined);
+      return;
+    }
+    showLogin("Não foi possível conectar à API. " + await diagnose(error));
+    return;
+  }
+  await loadData();
 }
 init();

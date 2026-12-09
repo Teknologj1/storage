@@ -12,17 +12,18 @@ Requer Node.js 22+, pnpm 10+ e Docker Desktop.
 2. Inicie o PostgreSQL local com docker compose up -d.
 3. Instale dependências com pnpm install.
 4. Rode pnpm dev.
-5. Abra http://127.0.0.1:5173.
+5. Abra http://127.0.0.1:5173 e entre com o e-mail de `OWNER_EMAILS` e a senha de `LOCAL_AUTH_PASSWORD` (valores do .env.example).
+6. A página do cliente fica em http://127.0.0.1:5173/estimar/?empresa=demo-tenant.
 
 A API fica em http://127.0.0.1:4100. O tenant demo inclui boxes de exemplo. O portal chama `/api`; no modo local, o Vite encaminha essas chamadas para a API.
 
-Verificações: `pnpm typecheck` confere os tipos de todos os pacotes e `pnpm test` roda os testes da API e do cálculo de recomendação.
+Verificações: `pnpm typecheck` confere os tipos de todos os pacotes e `pnpm test` roda os testes da API e do cálculo de recomendação. Com `TEST_DATABASE_URL` apontando para um banco PostgreSQL descartável (nome com "test"), `pnpm test` também roda os testes de integração: login, isolamento entre operações, sessão do cliente e limites.
 
 Para habilitar o adaptador OpenAI, configure VISION_PROVIDER=openai e OPENAI_API_KEY no arquivo apps/api/.env. O nome do modelo é configurável em OPENAI_VISION_MODEL. Nesse modo, as fotos são enviadas ao provedor para análise; obtenha consentimento do cliente e configure as políticas de tratamento antes de usar.
 
 ## Módulos
 
-- apps/portal: portal próprio, catálogo, fluxo de fotos, revisão e histórico.
+- apps/portal: portal da equipe (login, catálogo, fluxo de fotos, revisão e histórico) e página pública do cliente em `/estimar/`.
 - apps/api: API Fastify em `/api/*`, upload, persistência e auditoria.
 - packages/estimation: cálculo determinístico de volume/área e recomendação.
 - packages/vision-provider: interface de provedores, fixture demo e adaptador OpenAI.
@@ -44,7 +45,7 @@ Para habilitar o adaptador OpenAI, configure VISION_PROVIDER=openai e OPENAI_API
 
 O fluxo de upload e persistência está estruturado, e o adaptador OpenAI é opcional. O modo padrão é demonstrativo e retorna itens fixos. O adaptador visual não é uma medição validada; recomendações precisam ser avaliadas com inventários medidos antes de uso comercial.
 
-A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. O produto ainda não implementa login nem autorização forte por tenant e não deve receber tráfego público real.
+A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. A equipe entra com e-mail e senha (Supabase Auth via API) e só acessa a própria operação; os clientes usam o link de atendimento, com sessão própria e limites de uso. Antes de tráfego real ainda faltam gestão da equipe pelo portal, recuperação de senha e a política de privacidade publicada.
 
 ## Precisão e calibração
 

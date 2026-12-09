@@ -26,7 +26,7 @@ O produto está sendo construído como aplicação independente. Conexões com s
 2. Consulta estimativas e histórico.
 3. Usa o resultado como apoio ao atendimento e à locação.
 
-O catálogo e as estimativas são isolados por tenant no modelo de dados, mas a autenticação e a autorização que garantem esse isolamento ainda precisam ser implementadas antes de receber dados reais.
+O operador entra com e-mail e senha. A operação (tenant) de cada requisição vem do login, e o cliente usa um link de atendimento sem login, numa sessão que só enxerga as próprias estimativas.
 
 ## 3. Estado atual
 
@@ -41,6 +41,10 @@ Já existem:
 - Revisão humana antes de apresentar a recomendação final.
 - Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
+- Interface e mensagens da API em português; aba do navegador com o nome Boxly e ícone próprio.
+- Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e donos definidos por `OWNER_EMAILS`.
+- Página pública do cliente (`/estimar/?empresa=<operação>`) com sessão de atendimento de 24 horas.
+- Limites de uso no PostgreSQL (login, sessões, imagens, estimativas e cota diária por operação) e RLS ligado em todas as tabelas.
 
 A implantação da API foi revisada em 9 de dezembro de 2026. Três falhas impediam a API de funcionar na Vercel:
 
@@ -50,7 +54,7 @@ A implantação da API foi revisada em 9 de dezembro de 2026. Três falhas imped
 
 Também havia um erro no portal: ele consultava `/api/meta` em vez de `/api/v1/meta` e sempre mostrava "Não foi possível conectar à API".
 
-Agora o construtor da Vercel empacota `apps/api/src/index.ts`, que exporta um handler `(req, res)`; a conexão usa TLS sem depender do `sslmode`; o esquema SQL está embutido no código; e `/api/readyz` informa o que falta configurar. O build foi validado com `vercel build` local e a função gerada foi exercitada contra PostgreSQL com TLS e uma simulação do Supabase Storage. Falta confirmar no deploy real da Vercel.
+Agora o construtor da Vercel empacota `apps/api/src/index.ts`, que exporta um handler `(req, res)`; a conexão usa TLS sem depender do `sslmode`; o esquema SQL está embutido no código; e `/api/readyz` informa o que falta configurar. O build foi validado com `vercel build` local e a função gerada foi exercitada contra PostgreSQL com TLS e uma simulação do Supabase Storage. O deploy real na Vercel foi confirmado: o portal publicado conecta à API e conclui estimativas.
 
 ## 4. Arquitetura e tecnologias
 
@@ -85,13 +89,15 @@ Prefixo público: `/api`.
 - `GET /healthz`: a função responde (sem acessar o banco).
 - `GET /readyz`: banco, armazenamento e configuração prontos; em caso de falha, informa o código e a correção.
 - `GET /v1/meta`: capacidades e limites publicados.
-- `POST /v1/uploads?tenantId=...`: upload temporário de imagem.
-- `GET /v1/boxes?tenantId=...` e `PUT /v1/boxes`: catálogo.
-- `GET /v1/estimates?tenantId=...` e `POST /v1/estimates`: histórico e estimativa.
+- `POST /v1/auth/login`, `GET /v1/auth/session`, `POST /v1/auth/logout`: sessão do operador.
+- `POST /v1/uploads`: upload temporário de imagem (operador).
+- `GET /v1/boxes` e `PUT /v1/boxes`: catálogo da operação do login.
+- `GET /v1/estimates` e `POST /v1/estimates`: histórico e estimativa.
 - `PUT /v1/estimates/{id}/review`: corrigir itens e calcular recomendação.
 - `GET /v1/estimates/{id}`: consultar resultado.
 - `GET /v1/estimates/{id}/audit`: consultar eventos de auditoria.
-- `GET /internal/cleanup`: limpeza autenticada pelo cron.
+- `POST /public/v1/sessions`: abrir atendimento na página pública; `/public/v1/uploads`, `/public/v1/estimates`, `/public/v1/estimates/{id}` e `/public/v1/estimates/{id}/review` repetem o fluxo para o cliente.
+- `GET /internal/cleanup`: limpeza autenticada pelo cron (fotos, sessões vencidas e janelas de limite).
 
 O contrato detalhado está em [openapi.yaml](openapi.yaml).
 
@@ -103,6 +109,10 @@ As variáveis abaixo são nomes de configuração. Os valores secretos devem per
 - `DATABASE_CA_CERT` (opcional): certificado CA do Supabase para verificação completa do TLS.
 - `SUPABASE_URL`, `SUPABASE_SECRET_KEY`: acesso server-side ao projeto e ao bucket privado.
 - `SUPABASE_STORAGE_BUCKET`: nome do bucket.
+- `SUPABASE_PUBLISHABLE_KEY` (opcional): chave pública usada no login; sem ela, a API usa a secret key.
+- `OWNER_EMAILS`: e-mails da equipe com acesso de dono à operação principal.
+- `DAILY_ESTIMATE_LIMIT` (opcional): estimativas por operação em 24 horas (padrão 200).
+- `LOCAL_AUTH_PASSWORD`: apenas no desenvolvimento local sem Supabase.
 - `VISION_PROVIDER`: `demo` ou `openai`.
 - `OPENAI_API_KEY`, `OPENAI_VISION_MODEL`: necessários quando o provedor OpenAI estiver ativo.
 - `ALLOWED_ORIGINS`: origens de navegador aceitas.
@@ -113,7 +123,7 @@ O esquema PostgreSQL é aplicado automaticamente a partir de `apps/api/src/schem
 
 ## 8. Plano de desenvolvimento
 
-### Fase 0 — concluir a implantação
+### Fase 0 — concluir a implantação (concluída)
 
 - Confirmar build e runtime dos dois serviços na Vercel.
 - Validar `/api/healthz`, `/api/readyz`, `/api/v1/meta` e conexão com Supabase.
@@ -122,14 +132,20 @@ O esquema PostgreSQL é aplicado automaticamente a partir de `apps/api/src/schem
 
 **Pronto quando:** a API responde sem erro, inicializa banco e storage, e o portal consegue consultar os endpoints básicos.
 
-### Fase 1 — tornar seguro o piloto com clientes
+Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à API, faz upload, estimativa e revisão.
 
-- Implementar login para operadores e sessão para clientes.
-- Derivar o tenant da identidade autenticada; parar de aceitar tenant como autorização implícita no request.
-- Aplicar autorização tenant-scoped em catálogo, imagens, estimativas e auditoria.
-- Adicionar rate limiting, limites de uso e proteção contra abuso de upload.
-- Definir consentimento, retenção e exclusão para fotos e quadros de vídeo.
-- Revisar CORS, segredos, logs e política de privacidade.
+### Fase 1 — tornar seguro o piloto com clientes (em andamento)
+
+- [x] Implementar login para operadores e sessão para clientes.
+- [x] Derivar o tenant da identidade autenticada; parar de aceitar tenant como autorização implícita no request.
+- [x] Aplicar autorização tenant-scoped em catálogo, imagens, estimativas e auditoria.
+- [x] Adicionar rate limiting, limites de uso e proteção contra abuso de upload.
+- [x] Ligar RLS nas tabelas para fechar a Data API do Supabase.
+- [ ] Gerir a equipe pelo portal: convidar, definir papel (dono/operador) e remover acesso.
+- [ ] Recuperação de senha pelo portal.
+- [ ] Definir consentimento, retenção e exclusão para fotos e quadros de vídeo, incluindo exclusão imediata pelo cliente.
+- [ ] Revisar CORS, segredos, logs e política de privacidade; publicar a política na página do cliente.
+- [ ] Permitir renomear a operação e criar novas operações pelo portal.
 
 **Pronto quando:** um tenant não consegue consultar ou alterar registros de outro; segredos não chegam ao navegador; o ciclo de mídia e consentimento está documentado e verificável.
 

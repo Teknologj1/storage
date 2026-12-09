@@ -1,108 +1,132 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.3.0
-  description: API própria do portal independente. Autenticação por tenant ainda precisa ser implementada antes de exposição pública.
+  version: 0.4.0
+  description: |
+    API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
+    a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
+    atendimento própria, que só enxerga as estimativas criadas nela. Erros respondem `{ error, message }` em português.
 servers:
   - url: /api
     description: Mesmo domínio do portal (Vercel)
   - url: http://127.0.0.1:4100/api
     description: Desenvolvimento local
+security:
+  - operatorSession: []
 paths:
   /healthz:
     get:
       summary: Verifica se a função responde (não acessa o banco)
+      security: []
       responses:
         "200": { description: Serviço disponível }
   /readyz:
     get:
-      summary: Verifica banco, armazenamento e configuração
+      summary: Verifica banco, armazenamento, login e configuração
       description: Informa apenas se cada variável está presente, nunca o valor.
+      security: []
       responses:
         "200": { description: Banco e armazenamento prontos }
         "503":
           description: Configuração ausente ou dependência indisponível; `error.code` e `error.message` dizem o que corrigir
   /v1/meta:
     get:
+      security: []
       responses:
         "200":
           description: Capacidades públicas do ambiente, sem segredos
-  /v1/uploads:
+  /v1/auth/login:
     post:
-      summary: Upload temporário de uma imagem
-      parameters:
-        - in: query
-          name: tenantId
-          required: true
-          schema: { type: string }
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
-      responses:
-        "201": { description: Imagem salva por até 24 horas }
-        "400": { description: Arquivo ou tenant ausente }
-        "413": { description: Arquivo acima de 8 MB }
-        "415": { description: Formato ou assinatura de imagem inválidos }
-  /v1/boxes:
-    get:
-      summary: Consultar catálogo do tenant
-      parameters:
-        - in: query
-          name: tenantId
-          schema: { type: string }
-      responses:
-        "200": { description: Catálogo próprio }
-    put:
-      summary: Substituir catálogo do tenant
+      summary: Entrar como operador
+      description: Valida e-mail e senha no Supabase Auth e grava os cookies `boxly_at` e `boxly_rt` (HttpOnly, SameSite=Lax, Path=/api). Limite de 8 tentativas por e-mail e 20 por endereço a cada 15 minutos.
+      security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [tenantId, boxes]
+              required: [email, password]
               properties:
-                tenantId: { type: string }
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200": { description: "Sessão aberta, com a operação atual e as operações do usuário", content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "400": { description: E-mail ou senha ausentes }
+        "401": { description: E-mail ou senha incorretos }
+        "403": { description: "Usuário sem operação (`no_tenant_access`) ou e-mail não confirmado (`email_not_confirmed`)" }
+        "429": { description: Muitas tentativas; veja o cabeçalho Retry-After }
+  /v1/auth/session:
+    get:
+      summary: Sessão atual (renova o token com o cookie de renovação quando preciso)
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      responses:
+        "200": { description: Sessão ativa, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { description: "Sem sessão (`auth_required`) ou sessão expirada (`session_expired`)" }
+        "403": { description: Usuário sem acesso à operação }
+  /v1/auth/logout:
+    post:
+      summary: Sair (encerra apenas a sessão deste navegador)
+      security: []
+      responses:
+        "200": { description: Cookies removidos }
+  /v1/uploads:
+    post:
+      summary: Upload temporário de uma imagem (operador)
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      requestBody:
+        $ref: "#/components/requestBodies/Image"
+      responses:
+        "201": { description: Imagem salva por até 24 horas }
+        "400": { description: Arquivo ausente }
+        "401": { description: Sem sessão }
+        "413": { description: Arquivo acima do limite (4 MB na Vercel) }
+        "415": { description: Formato ou assinatura de imagem inválidos }
+        "429": { description: Limite de envios atingido }
+  /v1/boxes:
+    get:
+      summary: Consultar catálogo da operação
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      responses:
+        "200": { description: Catálogo próprio }
+        "401": { description: Sem sessão }
+    put:
+      summary: Substituir catálogo da operação
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [boxes]
+              properties:
+                tenantId: { type: string, description: "Opcional; se informado, precisa ser uma operação do usuário" }
                 boxes:
                   type: array
                   items: { $ref: "#/components/schemas/StorageBox" }
       responses:
         "200": { description: Catálogo salvo }
         "400": { description: Catálogo inválido }
+        "403": { description: Operação de outro tenant }
   /v1/estimates:
     get:
-      summary: Listar histórico do tenant
+      summary: Listar histórico da operação (inclui as estimativas feitas pela página pública)
       parameters:
-        - in: query
-          name: tenantId
-          schema: { type: string }
+        - $ref: "#/components/parameters/TenantHeader"
       responses:
         "200": { description: Estimativas recentes }
     post:
-      summary: Analisar fotos e gerar um rascunho de inventário
-      description: Requer consentimento e referências de imagens obtidas por POST /v1/uploads. A recomendação final só é calculada após revisão.
+      summary: Analisar fotos e gerar um rascunho de inventário (operador)
+      description: Requer consentimento e referências de imagens obtidas por POST /v1/uploads. A recomendação final só é calculada após revisão. Limite diário por operação em DAILY_ESTIMATE_LIMIT (padrão 200).
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [tenantId, consentAccepted, photos]
-              properties:
-                tenantId: { type: string, minLength: 1 }
-                consentAccepted: { type: boolean, const: true }
-                externalReference: { type: string }
-                photos:
-                  type: array
-                  minItems: 2
-                  maxItems: 8
-                  items: { $ref: "#/components/schemas/PhotoReference" }
+        $ref: "#/components/requestBodies/EstimateRequest"
       responses:
         "201":
           description: Inventário candidato para revisão
@@ -110,49 +134,163 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/EstimateResult" }
         "400": { description: Solicitação ou referências inválidas }
+        "429": { description: "Limite por hora ou limite diário da operação (`daily_limit_reached`)" }
         "502": { description: Falha no provedor de visão }
   /v1/estimates/{id}/review:
     put:
       summary: Confirmar ou corrigir inventário e calcular recomendação
       parameters:
-        - in: path
-          name: id
-          required: true
-          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/EstimateId"
+      requestBody:
+        $ref: "#/components/requestBodies/Review"
+      responses:
+        "200": { description: Resultado final com box sugerido }
+        "400": { description: Inventário inválido }
+        "404": { description: Estimativa não encontrada nesta operação }
+  /v1/estimates/{id}:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/EstimateId"
+      responses:
+        "200": { description: Estimativa }
+        "404": { description: Estimativa não encontrada nesta operação }
+  /v1/estimates/{id}/audit:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/EstimateId"
+      responses:
+        "200": { description: Eventos append-only da estimativa }
+        "404": { description: Estimativa não encontrada nesta operação }
+  /public/v1/sessions:
+    post:
+      summary: Abrir atendimento na página pública (/estimar/?empresa=<operação>)
+      description: Grava o cookie `boxly_cs` (HttpOnly, 24 horas). Se o navegador já tem uma sessão válida da mesma operação, ela é mantida. Limite de 30 novas sessões por hora por endereço.
+      security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [items]
+              required: [tenantId]
               properties:
-                items: { type: array, items: { $ref: "#/components/schemas/DetectedItem" } }
+                tenantId: { type: string }
+      responses:
+        "200": { description: Sessão existente mantida }
+        "201": { description: Sessão aberta }
+        "404": { description: Operação inexistente }
+        "429": { description: Muitas sessões a partir do mesmo endereço }
+  /public/v1/meta:
+    get:
+      security: []
+      responses:
+        "200": { description: Mesmo conteúdo de /v1/meta }
+  /public/v1/uploads:
+    post:
+      summary: Upload de imagem pelo cliente
+      security: [{ customerSession: [] }]
+      requestBody:
+        $ref: "#/components/requestBodies/Image"
+      responses:
+        "201": { description: "Imagem salva por até 24 horas, vinculada à sessão" }
+        "401": { description: Sessão de atendimento ausente ou expirada }
+        "429": { description: Limite de envios atingido }
+  /public/v1/estimates:
+    post:
+      summary: Estimativa pelo cliente (só aceita fotos enviadas na mesma sessão)
+      security: [{ customerSession: [] }]
+      requestBody:
+        $ref: "#/components/requestBodies/EstimateRequest"
+      responses:
+        "201": { description: Inventário candidato para revisão }
+        "400": { description: Fotos de outra sessão ou expiradas }
+        "429": { description: "Limite por sessão, por endereço ou diário da operação" }
+  /public/v1/estimates/{id}/review:
+    put:
+      security: [{ customerSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EstimateId"
+      requestBody:
+        $ref: "#/components/requestBodies/Review"
       responses:
         "200": { description: Resultado final com box sugerido }
-        "400": { description: Inventário inválido }
-        "404": { description: Estimativa não encontrada }
-  /v1/estimates/{id}:
+        "404": { description: Estimativa de outra sessão ou inexistente }
+  /public/v1/estimates/{id}:
     get:
+      security: [{ customerSession: [] }]
       parameters:
-        - in: path
-          name: id
-          required: true
-          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/EstimateId"
       responses:
         "200": { description: Estimativa }
-        "404": { description: Estimativa não encontrada }
-  /v1/estimates/{id}/audit:
+        "404": { description: Estimativa de outra sessão ou inexistente }
+  /internal/cleanup:
     get:
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema: { type: string, format: uuid }
+      summary: Limpeza do cron (fotos vencidas, sessões expiradas, janelas de limite antigas)
+      security: [{ cronSecret: [] }]
       responses:
-        "200": { description: Eventos append-only da estimativa }
-        "404": { description: Estimativa não encontrada }
+        "200": { description: Contagem do que foi removido }
+        "401": { description: CRON_SECRET ausente ou diferente }
 components:
+  securitySchemes:
+    operatorSession:
+      type: apiKey
+      in: cookie
+      name: boxly_at
+      description: Cookie HttpOnly gravado por /v1/auth/login; `boxly_rt` renova a sessão.
+    customerSession:
+      type: apiKey
+      in: cookie
+      name: boxly_cs
+    cronSecret:
+      type: http
+      scheme: bearer
+  parameters:
+    TenantHeader:
+      in: header
+      name: x-tenant-id
+      required: false
+      description: Operação desejada, quando o usuário pertence a mais de uma. Sem ele, vale a primeira.
+      schema: { type: string }
+    EstimateId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  requestBodies:
+    Image:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: { type: string, format: binary }
+    EstimateRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [consentAccepted, photos]
+            properties:
+              tenantId: { type: string, description: "Ignorado: a operação vem da sessão" }
+              consentAccepted: { type: boolean, const: true }
+              externalReference: { type: string }
+              photos:
+                type: array
+                minItems: 2
+                maxItems: 8
+                items: { $ref: "#/components/schemas/PhotoReference" }
+    Review:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items]
+            properties:
+              items: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/DetectedItem" } }
   schemas:
     PhotoReference:
       type: object
@@ -202,3 +340,15 @@ components:
         items: { type: array, items: { $ref: "#/components/schemas/DetectedItem" } }
         alternatives: { type: array, items: { $ref: "#/components/schemas/StorageBox" } }
         warnings: { type: array, items: { type: string } }
+    Session:
+      type: object
+      properties:
+        user: { type: object, properties: { email: { type: string } } }
+        tenant: { $ref: "#/components/schemas/TenantAccess" }
+        tenants: { type: array, items: { $ref: "#/components/schemas/TenantAccess" } }
+    TenantAccess:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [owner, operator] }

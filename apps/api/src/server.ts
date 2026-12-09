@@ -1,22 +1,27 @@
-import Fastify, { type FastifyRequest } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { ALGORITHM_VERSION, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
 import { DemoVisionProvider, type VisionAnalysisProvider } from "@espaco/vision-provider";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
-import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, postgresPoolConfig, readEnv } from "./config.js";
+import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
+import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
-import { PostgresStore } from "./persistence.js";
+import { PostgresStore, type EstimateRecord, type Membership } from "./persistence.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.3.0";
+export const API_VERSION = "0.4.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
 const LOCAL_DATABASE_URL = "postgres://espaco:local_dev_only@127.0.0.1:5434/espaco_certo";
 const DEMO_TENANT = "demo-tenant";
+const DEMO_TENANT_NAME = "Operação de demonstração";
+const CUSTOMER_SESSION_HOURS = 24;
+const REFRESH_COOKIE_SECONDS = 30 * 24 * 3600;
+const DEFAULT_DAILY_ESTIMATE_LIMIT = 200;
 const TENANT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STARTUP_RETRY_MS = 5_000;
@@ -64,6 +69,9 @@ app.register(cors, { origin: (origin, callback) => callback(null, !origin || all
 app.register(multipart, { limits: { files: 1, fileSize: MAX_UPLOAD_BYTES, fields: 0 } });
 
 app.setErrorHandler((error: Error & { statusCode?: number; code?: string }, request, reply) => {
+  if (error instanceof HttpError) {
+    return reply.code(error.statusCode).headers(error.headers).send({ error: error.code, message: error.message });
+  }
   if (error instanceof StartupError) {
     return reply.code(503).send({ error: "service_unavailable", reason: error.code, message: error.message });
   }
@@ -89,11 +97,12 @@ const CLIENT_ERROR_MESSAGES: Record<number, string> = {
 app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: "not_found", message: "Endereço não encontrado na API." }));
 
 // ---------------------------------------------------------------------------
-// Services (database, image storage, vision provider) are prepared on first use, so a
+// Services (database, image storage, identity, vision provider) are prepared on first use, so a
 // configuration problem is reported by /api/readyz instead of crashing the function.
 export interface Services {
   store: PostgresStore;
   images: ImageStorage;
+  auth: AuthProvider;
   vision: VisionAnalysisProvider;
   providerMode: string;
 }
@@ -151,11 +160,17 @@ async function createServices(): Promise<Services> {
   } else {
     images = new LocalImageStorage(readEnv(ENV.uploadDir));
   }
+  // Operators sign in with Supabase Auth. Local development without Supabase uses LOCAL_AUTH_PASSWORD.
+  const authKey = readEnv(ENV.supabasePublicKey) ?? supabaseKey;
+  const auth: AuthProvider = supabaseUrl && authKey
+    ? new SupabaseAuthProvider(supabaseUrl, authKey)
+    : new LocalAuthProvider(readEnv(ENV.localAuthPassword));
 
   const store = new PostgresStore(postgresPoolConfig(databaseUrl), { serverless: isVercel });
   try {
     await store.migrate(SCHEMA_SQL);
-    await store.ensureTenant(DEMO_TENANT);
+    await store.ensureTenant(DEMO_TENANT, DEMO_TENANT_NAME);
+    for (const email of ownerEmails()) await store.ensureMember(DEMO_TENANT, email, "owner");
     if ((await store.getBoxes(DEMO_TENANT)).length === 0) await store.saveBoxes(DEMO_TENANT, DEMO_BOXES);
   } catch (error) {
     await store.close().catch(() => undefined);
@@ -175,7 +190,7 @@ async function createServices(): Promise<Services> {
       return images.read(asset);
     })
     : new DemoVisionProvider();
-  return { store, images, vision, providerMode };
+  return { store, images, auth, vision, providerMode };
 }
 
 export async function pruneExpiredPhotos({ store, images }: Services): Promise<{ deleted: number; failed: number }> {
@@ -194,8 +209,117 @@ export async function pruneExpiredPhotos({ store, images }: Services): Promise<{
   return { deleted, failed };
 }
 
+/** Expired photos, customer sessions and old rate-limit windows. Called by the cron and by the dev server. */
+export async function runCleanup(services: Services): Promise<{ deleted: number; failed: number; sessions: number; rateLimits: number }> {
+  const photos = await pruneExpiredPhotos(services);
+  return { ...photos, ...await services.store.pruneAccessRecords() };
+}
+
 function tenantFrom(value: unknown): string | undefined {
   return typeof value === "string" && TENANT_RE.test(value) ? value : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Who is calling: an operator (Supabase Auth login, cookie) or a customer (public page session, cookie).
+// The tenant always comes from that identity, never from the request alone.
+export interface OperatorPrincipal { kind: "operator"; tenantId: string; role: Membership["role"]; user: AuthUser; memberships: Membership[] }
+export interface CustomerPrincipal { kind: "customer"; tenantId: string; sessionId: string }
+type Principal = OperatorPrincipal | CustomerPrincipal;
+type Resolver = (request: FastifyRequest, reply: FastifyReply) => Promise<Principal>;
+
+const secureCookies = (request: FastifyRequest) => isVercel || request.protocol === "https" || request.headers["x-forwarded-proto"] === "https";
+
+function setSessionCookies(request: FastifyRequest, reply: FastifyReply, session: AuthSession): void {
+  const secure = secureCookies(request);
+  reply.header("set-cookie", serializeCookie(COOKIE.access, session.accessToken, { maxAge: session.expiresIn, secure }));
+  reply.header("set-cookie", serializeCookie(COOKIE.refresh, session.refreshToken, { maxAge: REFRESH_COOKIE_SECONDS, secure }));
+}
+function clearSessionCookies(request: FastifyRequest, reply: FastifyReply): void {
+  const secure = secureCookies(request);
+  reply.header("set-cookie", serializeCookie(COOKIE.access, "", { maxAge: 0, secure }));
+  reply.header("set-cookie", serializeCookie(COOKIE.refresh, "", { maxAge: 0, secure }));
+}
+
+/** The browser's address. On Vercel the edge sets these headers; elsewhere they could be forged, so the socket is used. */
+export function clientIp(request: FastifyRequest): string {
+  if (isVercel) {
+    for (const name of ["x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"]) {
+      const value = request.headers[name];
+      const first = (Array.isArray(value) ? value[0] : value)?.split(",")[0]?.trim();
+      if (first) return first;
+    }
+  }
+  return request.ip;
+}
+
+/** Fixed-window limit stored in Postgres, so it holds across serverless instances. Keys are hashed. */
+async function limit(store: PostgresStore, key: string, max: number, windowSeconds: number, message: string): Promise<void> {
+  const hits = await store.hit(sha256(key).slice(0, 40), windowSeconds);
+  if (hits > max) {
+    const retryAfter = windowSeconds - Math.floor(Date.now() / 1000) % windowSeconds;
+    throw new HttpError(429, "rate_limited", message, { "retry-after": String(retryAfter) });
+  }
+}
+
+function requestedTenant(request: FastifyRequest): string | undefined {
+  const header = request.headers["x-tenant-id"];
+  const query = (request.query as { tenantId?: unknown } | undefined)?.tenantId;
+  const body = request.body && typeof request.body === "object" ? (request.body as { tenantId?: unknown }).tenantId : undefined;
+  for (const value of [header, query, body]) if (typeof value === "string" && value) return value;
+  return undefined;
+}
+
+const noAccessMessage = (email: string) =>
+  `O usuário ${email} ainda não tem acesso a nenhuma operação. Peça ao responsável para incluir este e-mail (OWNER_EMAILS).`;
+
+export const operator: Resolver = async (request, reply) => {
+  const cookies = parseCookies(request.headers.cookie);
+  const accessToken = cookies[COOKIE.access];
+  const refreshToken = cookies[COOKIE.refresh];
+  if (!accessToken && !refreshToken) throw new HttpError(401, "auth_required", "Entre com seu e-mail e senha para continuar.");
+  const { store, auth } = await getServices();
+  let user: AuthUser | undefined;
+  if (accessToken) {
+    const secondsLeft = jwtSecondsLeft(accessToken);
+    if (secondsLeft === undefined || secondsLeft > 5) user = await auth.getUser(accessToken);
+  }
+  if (!user && refreshToken) {
+    const session = await auth.refresh(refreshToken);
+    if (session) {
+      setSessionCookies(request, reply, session);
+      user = session.user;
+    }
+  }
+  if (!user) {
+    clearSessionCookies(request, reply);
+    throw new HttpError(401, "session_expired", "Sua sessão expirou. Entre novamente.");
+  }
+  const memberships = await store.listMemberships(user.email);
+  if (memberships.length === 0) throw new HttpError(403, "no_tenant_access", noAccessMessage(user.email));
+  const requested = requestedTenant(request);
+  const membership = requested ? memberships.find((m) => m.tenantId === requested) : memberships[0];
+  if (!membership) throw new HttpError(403, "tenant_forbidden", "Você não tem acesso a esta operação.");
+  return { kind: "operator", tenantId: membership.tenantId, role: membership.role, user, memberships };
+};
+
+export const customer: Resolver = async (request) => {
+  const token = parseCookies(request.headers.cookie)[COOKIE.customer];
+  if (!token) throw new HttpError(401, "customer_session_required", "Sessão de atendimento não encontrada. Recarregue a página para começar de novo.");
+  const { store } = await getServices();
+  const session = await store.getCustomerSession(sha256(token));
+  if (!session) throw new HttpError(401, "customer_session_expired", "Sua sessão de atendimento expirou. Recarregue a página para começar de novo.");
+  return { kind: "customer", tenantId: session.tenantId, sessionId: session.sessionId };
+};
+
+const actorKey = (principal: Principal) => principal.kind === "customer" ? "c:" + principal.sessionId : "u:" + principal.user.id;
+const notFound = () => new HttpError(404, "estimate_not_found", "Estimativa não encontrada.");
+
+/** An estimate the caller may see: same tenant, and for a customer, created in the same session. */
+async function findEstimate(store: PostgresStore, principal: Principal, id: string): Promise<EstimateRecord> {
+  if (!UUID_RE.test(id)) throw notFound();
+  const record = await store.getEstimate(principal.tenantId, id);
+  if (!record || (principal.kind === "customer" && record.customerSessionId !== principal.sessionId)) throw notFound();
+  return record;
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +332,7 @@ app.get("/api/readyz", async (_request, reply) => {
     await services.store.ping();
     return {
       status: "ready", service: SERVICE_NAME, version: API_VERSION,
-      database: "ok", storage: services.images.driver, visionProvider: services.vision.providerName,
+      database: "ok", storage: services.images.driver, auth: services.auth.kind, visionProvider: services.vision.providerName,
       config: configPresence(),
     };
   } catch (error) {
@@ -221,174 +345,267 @@ app.get("/api/readyz", async (_request, reply) => {
   }
 });
 
-app.get("/api/v1/meta", async () => ({
+const meta = async () => ({
   version: API_VERSION,
   visionProvider: visionMode(), providerMode: visionMode(), uploadMaxBytes: MAX_UPLOAD_BYTES,
   allowedImageTypes: ALLOWED_IMAGE_TYPES,
   photoRetentionHours: PHOTO_RETENTION_HOURS,
-}));
+});
+app.get("/api/v1/meta", meta);
+app.get("/api/public/v1/meta", meta);
 
 app.get("/api/internal/cleanup", async (request, reply) => {
   const secret = readEnv(ENV.cronSecret);
   if (!secret || request.headers.authorization !== `Bearer ${secret}`) return reply.code(401).send({ error: "unauthorized", message: "Acesso não autorizado." });
-  return pruneExpiredPhotos(await getServices());
+  return runCleanup(await getServices());
 });
 
 // ---------------------------------------------------------------------------
-// Uploads and catalog
-app.post<{ Querystring: { tenantId?: string } }>("/api/v1/uploads", async (request, reply) => {
-  const tenantId = tenantFrom(request.query.tenantId);
-  if (!tenantId) return reply.code(400).send({ error: "tenant_required", message: "Identificação da operação (tenantId) ausente ou inválida." });
-  if (!request.isMultipart()) return reply.code(415).send({ error: "multipart_required", message: "Envie a imagem como multipart/form-data." });
-  const { store, images } = await getServices();
-  const part = await request.file();
-  if (!part) return reply.code(400).send({ error: "image_required", message: "Envie uma imagem." });
-  const bytes = await part.toBuffer();
-  if (!LocalImageStorage.isValidImage(part.mimetype, bytes)) return reply.code(415).send({ error: "unsupported_or_invalid_image", message: "Formato de imagem não aceito. Envie JPEG, PNG ou WebP." });
-  const asset = await images.save(tenantId, part.mimetype, bytes);
-  try { await store.addAsset(asset); }
-  catch (error) { await images.delete(asset).catch(() => undefined); throw error; }
-  return reply.code(201).send({
-    assetId: asset.assetId, sha256: asset.sha256, view: "unknown",
-    mimeType: asset.mimeType, byteSize: asset.byteSize, expiresInHours: PHOTO_RETENTION_HOURS,
-  });
+// Operator login (Supabase Auth through the API; tokens stay in HttpOnly cookies)
+const LOGIN_LIMIT_MESSAGE = "Muitas tentativas de login. Aguarde 15 minutos e tente novamente.";
+const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => ({
+  user: { email: user.email },
+  tenant: { id: current.tenantId, name: current.tenantName, role: current.role },
+  tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role })),
 });
 
-app.get<{ Querystring: { tenantId?: string } }>("/api/v1/boxes", async (request, reply) => {
-  const tenantId = request.query.tenantId === undefined ? DEMO_TENANT : tenantFrom(request.query.tenantId);
-  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Identificação da operação (tenantId) inválida." });
+app.post<{ Body: { email?: unknown; password?: unknown } }>("/api/v1/auth/login", async (request, reply) => {
+  const email = typeof request.body?.email === "string" ? normalizeEmail(request.body.email) : "";
+  const password = typeof request.body?.password === "string" ? request.body.password : "";
+  if (!EMAIL_RE.test(email) || !password || password.length > 256) {
+    return reply.code(400).send({ error: "invalid_login_request", message: "Informe e-mail e senha." });
+  }
+  const { store, auth } = await getServices();
+  await limit(store, "login-ip:" + clientIp(request), 20, 900, LOGIN_LIMIT_MESSAGE);
+  await limit(store, "login-email:" + email, 8, 900, LOGIN_LIMIT_MESSAGE);
+  const session = await auth.signIn(email, password);
+  if (!session) return reply.code(401).send({ error: "invalid_credentials", message: "E-mail ou senha incorretos." });
+  const memberships = await store.listMemberships(session.user.email);
+  if (memberships.length === 0) {
+    await auth.signOut(session.accessToken);
+    return reply.code(403).send({ error: "no_tenant_access", message: noAccessMessage(session.user.email) });
+  }
+  setSessionCookies(request, reply, session);
+  return sessionBody(session.user, memberships, memberships[0]!);
+});
+
+app.post("/api/v1/auth/logout", async (request, reply) => {
+  const accessToken = parseCookies(request.headers.cookie)[COOKIE.access];
+  if (accessToken) {
+    const services = await getServices().catch(() => undefined);
+    await services?.auth.signOut(accessToken).catch(() => undefined);
+  }
+  clearSessionCookies(request, reply);
+  return { status: "signed_out" };
+});
+
+app.get("/api/v1/auth/session", async (request, reply) => {
+  const principal = await operator(request, reply) as OperatorPrincipal;
+  const current = principal.memberships.find((m) => m.tenantId === principal.tenantId)!;
+  return sessionBody(principal.user, principal.memberships, current);
+});
+
+// ---------------------------------------------------------------------------
+// Customer session for the public estimate page (/estimar/?empresa=<tenant>)
+app.post<{ Body: { tenantId?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
+  const tenantId = tenantFrom(request.body?.tenantId);
+  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Link de atendimento inválido." });
   const { store } = await getServices();
-  return store.getBoxes(tenantId);
+  const tenant = await store.getTenant(tenantId);
+  if (!tenant) return reply.code(404).send({ error: "tenant_not_found", message: "Link de atendimento inválido ou desativado." });
+  const current = parseCookies(request.headers.cookie)[COOKIE.customer];
+  if (current) {
+    const session = await store.getCustomerSession(sha256(current));
+    if (session?.tenantId === tenantId) return { tenant, expiresAt: session.expiresAt };
+  }
+  await limit(store, "session-ip:" + clientIp(request), 30, 3600, "Muitos atendimentos iniciados a partir desta rede. Aguarde alguns minutos e tente novamente.");
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_HOURS * 3600 * 1000);
+  await store.createCustomerSession({ id: randomUUID(), tenantId, tokenHash: sha256(token), expiresAt });
+  reply.header("set-cookie", serializeCookie(COOKIE.customer, token, { maxAge: CUSTOMER_SESSION_HOURS * 3600, secure: secureCookies(request) }));
+  return reply.code(201).send({ tenant, expiresAt: expiresAt.toISOString() });
+});
+
+// ---------------------------------------------------------------------------
+// Catalog (operators)
+app.get("/api/v1/boxes", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store } = await getServices();
+  return store.getBoxes(principal.tenantId);
 });
 app.put<{ Body: { tenantId?: string; boxes?: StorageBox[] } }>("/api/v1/boxes", async (request, reply) => {
-  const { boxes } = request.body ?? {};
-  const tenantId = tenantFrom(request.body?.tenantId);
-  if (!tenantId || !Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
+  const principal = await operator(request, reply);
+  const boxes = request.body?.boxes;
+  if (!Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
     !box || typeof box.id !== "string" || !box.id || typeof box.label !== "string" || !box.label || typeof box.available !== "boolean" ||
     [box.usableLengthM, box.usableWidthM, box.usableHeightM, box.doorWidthM, box.doorHeightM].some((n) => !Number.isFinite(n) || n <= 0)
   ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos e medidas maiores que zero." });
   const { store } = await getServices();
-  await store.saveBoxes(tenantId, boxes);
-  return { tenantId, boxes };
+  await store.saveBoxes(principal.tenantId, boxes);
+  return { tenantId: principal.tenantId, boxes };
 });
 
 // ---------------------------------------------------------------------------
-// Estimates
+// Estimates: the same flow for operators (/api/v1) and customers (/api/public/v1)
 const appendAudit = (store: PostgresStore, event: Omit<AuditEvent, "eventId" | "occurredAt"> & { type: AuditEventType }) =>
   store.append({ ...event, eventId: randomUUID(), occurredAt: new Date().toISOString() });
 
-app.get<{ Querystring: { tenantId?: string } }>("/api/v1/estimates", async (request, reply) => {
-  const tenantId = request.query.tenantId === undefined ? DEMO_TENANT : tenantFrom(request.query.tenantId);
-  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Identificação da operação (tenantId) inválida." });
-  const { store } = await getServices();
-  return store.listEstimates(tenantId);
-});
-
-app.post<{ Body: Partial<EstimateRequest> }>("/api/v1/estimates", async (request, reply) => {
-  const body = request.body;
-  const tenantId = tenantFrom(body?.tenantId);
-  if (!body || !tenantId || body.consentAccepted !== true || !Array.isArray(body.photos) || body.photos.length < 2 || body.photos.length > 8 ||
-    body.photos.some((photo) => typeof photo?.assetId !== "string" || typeof photo?.sha256 !== "string")) {
-    return reply.code(400).send({ error: "invalid_request", message: "Aceite o processamento e informe tenantId e de duas a oito fotos." });
-  }
-  const { store, vision } = await getServices();
-  const photos = body.photos;
-  const photoAssets = await Promise.all(photos.map(async (photo) => ({ photo, asset: await store.getAsset(tenantId, photo.assetId) })));
-  if (photoAssets.some(({ photo, asset }) => !asset || asset.sha256 !== photo.sha256)) {
-    return reply.code(400).send({ error: "invalid_photo_reference", message: "Uma ou mais fotos não pertencem a este tenant ou expiraram." });
-  }
-  const estimateId = randomUUID();
-  const createdAt = new Date().toISOString();
-  const initialAnalysis: VisionAnalysis = {
-    provider: vision.providerName, model: "pending", promptVersion: "pending",
-    items: [], confidence: "low", warnings: [],
-  };
-  const initialResult: EstimateResult = {
-    estimateId, createdAt, status: "needs_review", algorithmVersion: ALGORITHM_VERSION,
-    totalVolumeM3: 0, estimatedFloorAreaM2: 0, confidence: "low", items: [], alternatives: [],
-    warnings: ["Análise visual em andamento."],
-  };
-  await store.createEstimate({ estimateId, tenantId, analysis: initialAnalysis, result: initialResult });
-  await appendAudit(store, {
-    estimateId, tenantId, type: "estimate.requested", actor: "system",
-    payload: { consentAccepted: true, photoCount: photos.length, photoHashes: photos.map((photo) => photo.sha256), externalReference: body.externalReference ?? null },
-  });
-  await appendAudit(store, {
-    estimateId, tenantId, type: "photos.accepted", actor: "system",
-    payload: { assetIds: photos.map((photo) => photo.assetId), retentionHours: PHOTO_RETENTION_HOURS },
-  });
-  try {
-    const analysis = await vision.analyze({ tenantId, photos });
-    const boxes = await store.getBoxes(tenantId);
-    const provisional = recommendBox(estimateId, analysis, boxes);
-    const { recommendation: _notExposedBeforeReview, ...draft } = provisional;
-    const result: EstimateResult = {
-      ...draft, status: "needs_review", createdAt,
-      warnings: [...draft.warnings, "Revise itens e dimensões e confirme antes da recomendação final."],
-    };
-    await store.updateEstimate(estimateId, analysis, result);
-    await appendAudit(store, {
-      estimateId, tenantId, type: "vision.completed", actor: "system",
-      payload: { provider: analysis.provider, model: analysis.model, promptVersion: analysis.promptVersion, confidence: analysis.confidence },
-    });
-    return reply.code(201).send(result);
-  } catch (error) {
-    const failed: EstimateResult = { ...initialResult, warnings: ["Não foi possível analisar as fotos. Tente novamente ou encaminhe para atendimento."] };
-    await store.updateEstimate(estimateId, initialAnalysis, failed);
-    await appendAudit(store, {
-      estimateId, tenantId, type: "estimate.failed", actor: "system",
-      payload: { error: error instanceof Error ? error.message.slice(0, 120) : "unknown" },
-    });
-    request.log.error({ err: error, estimateId }, "estimate analysis failed");
-    return reply.code(502).send({ error: "analysis_failed", estimateId, message: "Não foi possível analisar as fotos. Tente novamente." });
-  }
-});
+function dailyEstimateLimit(): number {
+  const value = Number(readEnv(ENV.dailyEstimateLimit));
+  return Number.isInteger(value) && value > 0 ? value : DEFAULT_DAILY_ESTIMATE_LIMIT;
+}
 
 function validReviewItems(items: unknown): items is DetectedItem[] {
-  return Array.isArray(items) && items.length > 0 && items.every((item: Partial<DetectedItem> | null) =>
-    !!item && typeof item.category === "string" && item.category.length > 0 &&
-    Number.isInteger(item.quantity) && (item.quantity ?? -1) >= 0 &&
-    [item.dimensionsM?.length, item.dimensionsM?.width, item.dimensionsM?.height].every((n) => typeof n === "number" && Number.isFinite(n) && n > 0) &&
+  return Array.isArray(items) && items.length > 0 && items.length <= 100 && items.every((item: Partial<DetectedItem> | null) =>
+    !!item && typeof item.category === "string" && item.category.length > 0 && item.category.length <= 80 &&
+    Number.isInteger(item.quantity) && (item.quantity ?? -1) >= 0 && (item.quantity ?? 0) <= 1000 &&
+    [item.dimensionsM?.length, item.dimensionsM?.width, item.dimensionsM?.height].every((n) => typeof n === "number" && Number.isFinite(n) && n > 0 && n <= 20) &&
     typeof item.confidence === "number" && Number.isFinite(item.confidence) && typeof item.stackable === "boolean");
 }
 
-app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/api/v1/estimates/:id/review", async (request, reply) => {
-  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
-  const items = request.body?.items;
-  if (!validReviewItems(items)) return reply.code(400).send({ error: "invalid_review_items", message: "Revise os itens: quantidades devem ser números inteiros e as medidas, maiores que zero." });
-  const { store } = await getServices();
-  const record = await store.getEstimate(request.params.id);
-  if (!record) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
-  const analysis = { ...record.analysis, items };
-  const boxes = await store.getBoxes(record.tenantId);
-  const calculated = recommendBox(request.params.id, analysis, boxes);
-  const result: EstimateResult = {
-    ...calculated,
-    ...(record.result.createdAt ? { createdAt: record.result.createdAt } : {}),
-  };
-  await store.updateEstimate(request.params.id, analysis, result);
-  await appendAudit(store, {
-    estimateId: request.params.id, tenantId: record.tenantId, type: "inventory.reviewed", actor: "customer",
-    payload: { items },
+function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Resolver): void {
+  app.post(`${prefix}/uploads`, async (request, reply) => {
+    const principal = await resolve(request, reply);
+    if (!request.isMultipart()) return reply.code(415).send({ error: "multipart_required", message: "Envie a imagem como multipart/form-data." });
+    const { store, images } = await getServices();
+    const limitMessage = "Limite de envio de imagens atingido. Aguarde e tente novamente.";
+    // A customer sends up to 8 images per estimate (6 estimates per hour); the team works in larger batches.
+    await limit(store, "upload:" + actorKey(principal), principal.kind === "customer" ? 60 : 400, 3600, limitMessage);
+    if (principal.kind === "customer") await limit(store, "upload-ip:" + clientIp(request), 120, 3600, limitMessage);
+    const part = await request.file();
+    if (!part) return reply.code(400).send({ error: "image_required", message: "Envie uma imagem." });
+    const bytes = await part.toBuffer();
+    if (!LocalImageStorage.isValidImage(part.mimetype, bytes)) return reply.code(415).send({ error: "unsupported_or_invalid_image", message: "Formato de imagem não aceito. Envie JPEG, PNG ou WebP." });
+    const asset = {
+      ...await images.save(principal.tenantId, part.mimetype, bytes),
+      customerSessionId: principal.kind === "customer" ? principal.sessionId : null,
+    };
+    try { await store.addAsset(asset); }
+    catch (error) { await images.delete(asset).catch(() => undefined); throw error; }
+    return reply.code(201).send({
+      assetId: asset.assetId, sha256: asset.sha256, view: "unknown",
+      mimeType: asset.mimeType, byteSize: asset.byteSize, expiresInHours: PHOTO_RETENTION_HOURS,
+    });
   });
-  await appendAudit(store, {
-    estimateId: request.params.id, tenantId: record.tenantId, type: "recommendation.generated", actor: "system",
-    payload: { algorithmVersion: result.algorithmVersion, status: result.status, recommendedBoxId: result.recommendation?.box.id ?? null },
-  });
-  return result;
-});
 
-app.get<{ Params: { id: string } }>("/api/v1/estimates/:id", async (request, reply) => {
-  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
+  app.post<{ Body: Partial<EstimateRequest> }>(`${prefix}/estimates`, async (request, reply) => {
+    const principal = await resolve(request, reply);
+    const body = request.body;
+    if (!body || body.consentAccepted !== true || !Array.isArray(body.photos) || body.photos.length < 2 || body.photos.length > 8 ||
+      body.photos.some((photo) => typeof photo?.assetId !== "string" || typeof photo?.sha256 !== "string")) {
+      return reply.code(400).send({ error: "invalid_request", message: "Aceite o processamento e envie de duas a oito fotos." });
+    }
+    const tenantId = principal.tenantId;
+    const { store, vision } = await getServices();
+    const limitMessage = "Limite de estimativas atingido. Aguarde e tente novamente.";
+    if (principal.kind === "customer") {
+      await limit(store, "estimate:" + actorKey(principal), 6, 3600, limitMessage);
+      await limit(store, "estimate-ip:" + clientIp(request), 20, 3600, limitMessage);
+    } else {
+      await limit(store, "estimate:" + actorKey(principal), 60, 3600, limitMessage);
+    }
+    if (await store.countEstimatesSince(tenantId, 24) >= dailyEstimateLimit()) {
+      throw new HttpError(429, "daily_limit_reached", "Esta operação atingiu o limite diário de estimativas. Tente novamente amanhã ou fale com o atendimento.");
+    }
+    const photos = body.photos;
+    const photoAssets = await Promise.all(photos.map(async (photo) => ({ photo, asset: await store.getAsset(tenantId, photo.assetId) })));
+    if (photoAssets.some(({ photo, asset }) => !asset || asset.sha256 !== photo.sha256 ||
+      (principal.kind === "customer" && asset.customerSessionId !== principal.sessionId))) {
+      return reply.code(400).send({ error: "invalid_photo_reference", message: "Uma ou mais fotos não pertencem a este atendimento ou expiraram." });
+    }
+    const estimateId = randomUUID();
+    const createdAt = new Date().toISOString();
+    const initialAnalysis: VisionAnalysis = {
+      provider: vision.providerName, model: "pending", promptVersion: "pending",
+      items: [], confidence: "low", warnings: [],
+    };
+    const initialResult: EstimateResult = {
+      estimateId, createdAt, status: "needs_review", algorithmVersion: ALGORITHM_VERSION,
+      totalVolumeM3: 0, estimatedFloorAreaM2: 0, confidence: "low", items: [], alternatives: [],
+      warnings: ["Análise visual em andamento."],
+    };
+    await store.createEstimate({
+      estimateId, tenantId, customerSessionId: principal.kind === "customer" ? principal.sessionId : null,
+      analysis: initialAnalysis, result: initialResult,
+    });
+    await appendAudit(store, {
+      estimateId, tenantId, type: "estimate.requested", actor: principal.kind,
+      payload: { consentAccepted: true, channel: principal.kind === "customer" ? "public_page" : "operator_portal", photoCount: photos.length, photoHashes: photos.map((photo) => photo.sha256), externalReference: body.externalReference ?? null },
+    });
+    await appendAudit(store, {
+      estimateId, tenantId, type: "photos.accepted", actor: "system",
+      payload: { assetIds: photos.map((photo) => photo.assetId), retentionHours: PHOTO_RETENTION_HOURS },
+    });
+    try {
+      const analysis = await vision.analyze({ tenantId, photos });
+      const boxes = await store.getBoxes(tenantId);
+      const provisional = recommendBox(estimateId, analysis, boxes);
+      const { recommendation: _notExposedBeforeReview, ...draft } = provisional;
+      const result: EstimateResult = {
+        ...draft, status: "needs_review", createdAt,
+        warnings: [...draft.warnings, "Revise itens e dimensões e confirme antes da recomendação final."],
+      };
+      await store.updateEstimate(estimateId, analysis, result);
+      await appendAudit(store, {
+        estimateId, tenantId, type: "vision.completed", actor: "system",
+        payload: { provider: analysis.provider, model: analysis.model, promptVersion: analysis.promptVersion, confidence: analysis.confidence },
+      });
+      return reply.code(201).send(result);
+    } catch (error) {
+      const failed: EstimateResult = { ...initialResult, warnings: ["Não foi possível analisar as fotos. Tente novamente ou encaminhe para atendimento."] };
+      await store.updateEstimate(estimateId, initialAnalysis, failed);
+      await appendAudit(store, {
+        estimateId, tenantId, type: "estimate.failed", actor: "system",
+        payload: { error: error instanceof Error ? error.message.slice(0, 120) : "unknown" },
+      });
+      request.log.error({ err: error, estimateId }, "estimate analysis failed");
+      return reply.code(502).send({ error: "analysis_failed", estimateId, message: "Não foi possível analisar as fotos. Tente novamente." });
+    }
+  });
+
+  app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>(`${prefix}/estimates/:id/review`, async (request, reply) => {
+    const principal = await resolve(request, reply);
+    const items = request.body?.items;
+    const { store } = await getServices();
+    const record = await findEstimate(store, principal, request.params.id);
+    if (!validReviewItems(items)) return reply.code(400).send({ error: "invalid_review_items", message: "Revise os itens: quantidades devem ser números inteiros e as medidas, maiores que zero." });
+    const analysis = { ...record.analysis, items };
+    const boxes = await store.getBoxes(record.tenantId);
+    const calculated = recommendBox(request.params.id, analysis, boxes);
+    const result: EstimateResult = {
+      ...calculated,
+      ...(record.result.createdAt ? { createdAt: record.result.createdAt } : {}),
+    };
+    await store.updateEstimate(request.params.id, analysis, result);
+    await appendAudit(store, {
+      estimateId: request.params.id, tenantId: record.tenantId, type: "inventory.reviewed", actor: principal.kind,
+      payload: { items },
+    });
+    await appendAudit(store, {
+      estimateId: request.params.id, tenantId: record.tenantId, type: "recommendation.generated", actor: "system",
+      payload: { algorithmVersion: result.algorithmVersion, status: result.status, recommendedBoxId: result.recommendation?.box.id ?? null },
+    });
+    return result;
+  });
+
+  app.get<{ Params: { id: string } }>(`${prefix}/estimates/:id`, async (request, reply) => {
+    const principal = await resolve(request, reply);
+    const { store } = await getServices();
+    return (await findEstimate(store, principal, request.params.id)).result;
+  });
+}
+registerEstimateFlow("/api/v1", operator);
+registerEstimateFlow("/api/public/v1", customer);
+
+// History and audit (operators)
+app.get("/api/v1/estimates", async (request, reply) => {
+  const principal = await operator(request, reply);
   const { store } = await getServices();
-  const record = await store.getEstimate(request.params.id);
-  if (!record) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
-  return record.result;
+  return store.listEstimates(principal.tenantId);
 });
 app.get<{ Params: { id: string } }>("/api/v1/estimates/:id/audit", async (request, reply) => {
-  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
+  const principal = await operator(request, reply);
   const { store } = await getServices();
-  const record = await store.getEstimate(request.params.id);
-  if (!record) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
-  return store.listByEstimate(request.params.id);
+  await findEstimate(store, principal, request.params.id);
+  return store.listByEstimate(request.params.id, principal.tenantId);
 });
