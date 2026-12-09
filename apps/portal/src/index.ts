@@ -132,6 +132,10 @@ class SpaceEstimatorElement extends HTMLElement {
     this.root = this.attachShadow({ mode: "open" });
   }
 
+  private privacyUrl(): string {
+    return this.getAttribute("privacy-url") ?? "/privacidade/";
+  }
+
   private api(path: string): string {
     return (this.getAttribute("api-base") ?? "").replace(/\/$/, "") + path;
   }
@@ -161,7 +165,7 @@ class SpaceEstimatorElement extends HTMLElement {
       '.formerror{margin:8px 0;padding:8px 10px;border-radius:8px;background:#fff1e8;color:#76542e;font-size:13px;font-weight:700}' +
       '.quote{margin:14px 0;padding:14px;border:1px solid #d5e2d9;border-radius:12px;background:#fff}.quote h3{margin:0 0 2px;font-size:16px}.field{display:block;margin:10px 0 0;font-weight:700;font-size:13px}.field small{font-weight:400;color:#65736d}' +
       '.field input{display:block;width:100%;margin-top:4px;padding:10px;border:1px solid #c9d6cd;border-radius:8px;font:inherit;font-size:15px;font-weight:400;background:#fff}.field input:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.field input[aria-invalid=true]{border-color:#c9874a;background:#fff6e9}' +
-      '.quote .consentline{margin:12px 0 8px;font-size:12.5px;color:#3d4a45}.quote.done{background:#edf5ee;border-color:#cfe0d4}.qcode{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 8px}.qcode b{font:800 26px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;color:#185c46}' +
+      '.privacylink{color:#185c46;font-weight:700;white-space:nowrap}.quote .consentline{margin:12px 0 8px;font-size:12.5px;color:#3d4a45}.quote.done{background:#edf5ee;border-color:#cfe0d4}.qcode{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 8px}.qcode b{font:800 26px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;color:#185c46}' +
       'a.primary{display:block;text-align:center;text-decoration:none}' +
       '</style>' +
       '<button class="launch">Calcular espaço pelos itens</button>' +
@@ -169,10 +173,12 @@ class SpaceEstimatorElement extends HTMLElement {
       '<div class="head"><span>Encontre seu box ideal</span><button class="close" aria-label="Fechar">×</button></div>' +
       '<div class="body"><h2>Envie fotos dos itens</h2><div class="muted">Envie fotos ou vídeo curto (até 60 s). Do vídeo, extraímos até 8 quadros no seu navegador. Você revisa os itens antes da recomendação.</div>' +
       '<div class="tips"><b>Para uma boa análise</b><ul><li>Fotografe o cômodo inteiro, de 2 a 8 ângulos diferentes.</li><li>Deixe uma porta ou um móvel conhecido aparecer: ajuda a medir.</li><li>Use boa luz. O que está dentro de armários você inclui depois, na lista.</li><li>No vídeo, ande devagar (até 60 s).</li></ul></div>' +
-      '<div class="drop"><label class="pick"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>Escolher fotos ou vídeo</label><div class="files">Nenhuma foto selecionada</div><label class="line consentline"><input class="consent" type="checkbox"> Autorizo o processamento temporário das fotos ou quadros extraídos dos vídeos para esta estimativa.</label><button class="primary analyze">Estimar meu espaço</button></div>' +
+      '<div class="drop"><label class="pick"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>Escolher fotos ou vídeo</label><div class="files">Nenhuma foto selecionada</div><label class="line consentline"><input class="consent" type="checkbox"> <span class="consenttext">Autorizo o uso temporário das fotos ou dos quadros do vídeo para esta estimativa.</span> <a class="privacylink" target="_blank" rel="noopener">Política de privacidade</a></label><button class="primary analyze">Estimar meu espaço</button></div>' +
       '<div class="notice privacy">As fotos ficam guardadas de forma privada e são excluídas automaticamente depois de 24 horas.</div><div class="result"></div></div></section>' +
       '<datalist id="typical-items">' + TYPICAL_ITEMS.map((typical) => '<option value="' + typical.name + '"></option>').join("") + '</datalist>';
 
+    // Embeds on other sites can point to their own policy (privacy-url attribute).
+    for (const link of this.root.querySelectorAll<HTMLAnchorElement>(".privacylink")) link.href = this.privacyUrl();
     const panel = this.root.querySelector(".panel")!;
     this.root.querySelector(".launch")!.addEventListener("click", () => panel.classList.add("open"));
     this.root.querySelector(".close")!.addEventListener("click", () => panel.classList.remove("open"));
@@ -244,6 +250,8 @@ class SpaceEstimatorElement extends HTMLElement {
       this.root.querySelector(".privacy")!.textContent = provider
         ? "As imagens são analisadas por inteligência artificial (" + provider + ") só para esta estimativa. " + kept
         : "Ambiente de demonstração: a análise mostra itens de exemplo, não os das suas fotos. " + kept;
+      // The consent names the external AI that will receive the photos.
+      if (provider) this.root.querySelector(".consenttext")!.textContent = "Autorizo o uso temporário das fotos ou dos quadros do vídeo para esta estimativa, inclusive a análise por inteligência artificial (" + provider + ").";
     } catch {
       // Keep the generic notice.
     }
@@ -536,8 +544,9 @@ class SpaceEstimatorElement extends HTMLElement {
       '<label class="field">Nome<input name="name" autocomplete="name" maxlength="80"></label>' +
       '<label class="field">WhatsApp<input name="whatsapp" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="(11) 98765-4321"></label>' +
       '<label class="field">E-mail <small>(opcional)</small><input name="email" type="email" autocomplete="email" maxlength="120"></label>' +
-      '<label class="line consentline"><input name="consent" type="checkbox"> Autorizo o contato da equipe por WhatsApp ou e-mail sobre esta cotação. As fotos desta estimativa ficam guardadas por 30 dias para a equipe conferir os itens.</label>' +
+      '<label class="line consentline"><input name="consent" type="checkbox"> Autorizo o contato da equipe por WhatsApp ou e-mail sobre esta cotação. As fotos desta estimativa ficam guardadas por 30 dias para a equipe conferir os itens. <a class="privacylink" target="_blank" rel="noopener">Política de privacidade</a></label>' +
       '<div class="formerror" role="alert" hidden></div><button class="primary wide" type="submit">Solicitar cotação</button>';
+    (form.querySelector(".privacylink") as HTMLAnchorElement).href = this.privacyUrl();
     const field = (name: string) => form.querySelector('[name="' + name + '"]') as HTMLInputElement;
     const problem = form.querySelector(".formerror") as HTMLElement;
     const submit = form.querySelector("button") as HTMLButtonElement;
