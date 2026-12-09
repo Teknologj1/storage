@@ -11,7 +11,8 @@ import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, Su
 import { DEMO_BOXES } from "./demo-catalog.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
-import { PostgresStore, type EstimateRecord, type Membership } from "./persistence.js";
+import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, type QuoteStatus } from "./persistence.js";
+import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
 import { SCHEMA_SQL } from "./schema.js";
 
 export const API_VERSION = "0.5.0";
@@ -215,9 +216,9 @@ export async function pruneExpiredPhotos({ store, images }: Services): Promise<{
 }
 
 /** Expired photos, customer sessions and old rate-limit windows. Called by the cron and by the dev server. */
-export async function runCleanup(services: Services): Promise<{ deleted: number; failed: number; sessions: number; rateLimits: number }> {
+export async function runCleanup(services: Services): Promise<{ deleted: number; failed: number; sessions: number; rateLimits: number; quotes: number }> {
   const photos = await pruneExpiredPhotos(services);
-  return { ...photos, ...await services.store.pruneAccessRecords() };
+  return { ...photos, ...await services.store.pruneAccessRecords(), quotes: await services.store.pruneClosedQuotes() };
 }
 
 function tenantFrom(value: unknown): string | undefined {
@@ -373,7 +374,7 @@ const meta = async () => ({
   version: API_VERSION,
   visionProvider: visionMode(), providerMode: visionMode(), uploadMaxBytes: MAX_UPLOAD_BYTES,
   allowedImageTypes: ALLOWED_IMAGE_TYPES,
-  photoRetentionHours: PHOTO_RETENTION_HOURS,
+  photoRetentionHours: PHOTO_RETENTION_HOURS, quotePhotoRetentionDays: QUOTE_PHOTO_DAYS,
 });
 app.get("/api/v1/meta", meta);
 app.get("/api/public/v1/meta", meta);
@@ -697,7 +698,7 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
     };
     await store.createEstimate({
       estimateId, tenantId, customerSessionId: principal.kind === "customer" ? principal.sessionId : null,
-      analysis: initialAnalysis, result: initialResult,
+      analysis: initialAnalysis, result: initialResult, photoAssetIds: photos.map((photo) => photo.assetId),
     });
     await appendAudit(store, {
       estimateId, tenantId, type: "estimate.requested", actor: principal.kind,
@@ -772,6 +773,132 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
 }
 registerEstimateFlow("/api/v1", operator as Resolver);
 registerEstimateFlow("/api/public/v1", customer);
+
+// ---------------------------------------------------------------------------
+// Quote requests: after confirming the items, the customer leaves a name and WhatsApp; the team follows up
+// in the Cotações menu. Photos of a requested quote are kept for QUOTE_PHOTO_DAYS so the team can check them.
+const quoteNotFound = () => new HttpError(404, "quote_not_found", "Cotação não encontrada.");
+const isQuoteStatus = (value: unknown): value is QuoteStatus => typeof value === "string" && (QUOTE_STATUSES as readonly string[]).includes(value);
+const personName = (value: unknown) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().replace(/\s+/g, " ") : "";
+
+app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; email?: unknown; contactConsent?: unknown } }>("/api/public/v1/estimates/:id/quote", async (request, reply) => {
+  const principal = await customer(request, reply);
+  const body = request.body ?? {};
+  const name = personName(body.name);
+  if (name.length < 2 || name.length > 80) return reply.code(400).send({ error: "invalid_name", message: "Informe seu nome." });
+  const whatsapp = normalizeWhatsapp(body.whatsapp);
+  if (!whatsapp) return reply.code(400).send({ error: "invalid_whatsapp", message: "Informe um WhatsApp com DDD, por exemplo (11) 98765-4321." });
+  const emailText = typeof body.email === "string" ? body.email.trim() : "";
+  const email = emailText ? normalizeEmail(emailText) : null;
+  if (email !== null && (!EMAIL_RE.test(email) || email.length > 120)) return reply.code(400).send({ error: "invalid_email", message: "Confira o e-mail ou deixe o campo em branco." });
+  if (body.contactConsent !== true) return reply.code(400).send({ error: "contact_consent_required", message: "Autorize o contato da equipe para enviar o pedido." });
+  const { store } = await getServices();
+  const record = await findEstimate(store, principal, request.params.id);
+  if (!await store.wasReviewed(request.params.id)) {
+    return reply.code(409).send({ error: "estimate_not_reviewed", message: "Confirme a lista de itens antes de pedir a cotação." });
+  }
+  const limitMessage = "Muitos pedidos de cotação. Aguarde alguns minutos e tente novamente.";
+  await limit(store, "quote:" + actorKey(principal), 5, 3600, limitMessage);
+  await limit(store, "quote-ip:" + clientIp(request), 20, 3600, limitMessage);
+  const { quote, created } = await store.createQuote({ id: randomUUID(), tenantId: principal.tenantId, estimateId: request.params.id, name, whatsapp, email }, quoteCode);
+  if (created) {
+    await store.extendAssets(principal.tenantId, record.photoAssetIds, QUOTE_PHOTO_DAYS);
+    // Contact data stays in the quote only (deleted on schedule); the audit keeps the code.
+    await appendAudit(store, {
+      estimateId: request.params.id, tenantId: principal.tenantId, type: "quote.requested", actor: "customer",
+      payload: { quoteId: quote.id, code: quote.code, photoRetentionDays: QUOTE_PHOTO_DAYS },
+    });
+  }
+  const tenant = await store.getTenant(principal.tenantId);
+  const text = quoteMessage({ code: quote.code, tenantName: tenant?.name ?? "", customerName: quote.name, result: record.result });
+  return reply.code(created ? 201 : 200).send({
+    code: quote.code, status: quote.status, createdAt: quote.createdAt, photoRetentionDays: QUOTE_PHOTO_DAYS,
+    tenantName: tenant?.name ?? null, whatsappUrl: tenant?.whatsapp ? whatsappLink(tenant.whatsapp, text) : null,
+  });
+});
+
+app.get<{ Querystring: { status?: string; q?: string } }>("/api/v1/quotes", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const status = request.query?.status || undefined;
+  if (status !== undefined && !isQuoteStatus(status)) return reply.code(400).send({ error: "invalid_status", message: "Situação inválida." });
+  // The search is a literal text: % and _ do not act as wildcards.
+  const search = String(request.query?.q ?? "").trim().slice(0, 80).replace(/[\\%_]/g, "\\$&");
+  const { store } = await getServices();
+  const [quotes, newCount] = await Promise.all([
+    store.listQuotes(principal.tenantId, { ...(status ? { status } : {}), ...(search ? { search } : {}) }),
+    store.countNewQuotes(principal.tenantId),
+  ]);
+  return { quotes, newCount };
+});
+
+async function findQuote(store: PostgresStore, tenantId: string, id: string) {
+  if (!UUID_RE.test(id)) throw quoteNotFound();
+  const quote = await store.getQuote(tenantId, id);
+  if (!quote) throw quoteNotFound();
+  return quote;
+}
+
+app.get<{ Params: { id: string } }>("/api/v1/quotes/:id", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store } = await getServices();
+  const quote = await findQuote(store, principal.tenantId, request.params.id);
+  const estimate = await store.getEstimate(principal.tenantId, quote.estimateId);
+  // Photos still stored (they are deleted when their retention ends).
+  const photoIds = (await store.getAssets(principal.tenantId, estimate?.photoAssetIds ?? [])).map((asset) => asset.assetId);
+  return { quote, estimate: estimate?.result ?? null, photoIds, photoCount: estimate?.photoAssetIds.length ?? 0 };
+});
+
+app.patch<{ Params: { id: string }; Body: { status?: unknown; notes?: unknown } }>("/api/v1/quotes/:id", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { status, notes } = request.body ?? {};
+  if ((status === undefined && notes === undefined) || (status !== undefined && !isQuoteStatus(status)) ||
+    (notes !== undefined && (typeof notes !== "string" || notes.length > 2000))) {
+    return reply.code(400).send({ error: "invalid_quote_update", message: "Escolha uma situação válida; a observação pode ter até 2.000 caracteres." });
+  }
+  const { store } = await getServices();
+  await findQuote(store, principal.tenantId, request.params.id);
+  const updated = (await store.updateQuote(principal.tenantId, request.params.id, {
+    ...(status !== undefined ? { status } : {}), ...(typeof notes === "string" ? { notes: notes.trim() } : {}),
+  }))!;
+  await appendAudit(store, {
+    estimateId: updated.estimateId, tenantId: principal.tenantId, type: "quote.updated", actor: "operator",
+    payload: { quoteId: updated.id, status: updated.status, notesChanged: notes !== undefined },
+  });
+  return updated;
+});
+
+app.get<{ Params: { id: string; assetId: string } }>("/api/v1/quotes/:id/photos/:assetId", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store, images } = await getServices();
+  const quote = await findQuote(store, principal.tenantId, request.params.id);
+  const estimate = await store.getEstimate(principal.tenantId, quote.estimateId);
+  const asset = estimate?.photoAssetIds.includes(request.params.assetId) ? await store.getAsset(principal.tenantId, request.params.assetId) : undefined;
+  if (!asset) return reply.code(404).send({ error: "photo_not_found", message: "Foto não encontrada ou já excluída pelo prazo de guarda." });
+  const image = await images.read(asset);
+  return reply.header("cache-control", "private, max-age=300").header("x-content-type-options", "nosniff").type(image.mimeType).send(image.bytes);
+});
+
+// Operation settings: the name customers see and the WhatsApp that receives quote requests.
+app.get("/api/v1/tenant", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store } = await getServices();
+  const tenant = await store.getTenant(principal.tenantId);
+  if (!tenant) throw new HttpError(404, "tenant_not_found", "Operação não encontrada.");
+  return { ...tenant, role: principal.role };
+});
+app.put<{ Body: { name?: unknown; whatsapp?: unknown } }>("/api/v1/tenant", async (request, reply) => {
+  const principal = await operator(request, reply);
+  if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem alterar o nome e o WhatsApp.");
+  const name = personName(request.body?.name);
+  if (name.length < 2 || name.length > 80) return reply.code(400).send({ error: "invalid_name", message: "Informe o nome da operação (2 a 80 caracteres)." });
+  const rawWhatsapp = request.body?.whatsapp;
+  const cleared = rawWhatsapp === undefined || rawWhatsapp === null || (typeof rawWhatsapp === "string" && !rawWhatsapp.trim());
+  const whatsapp = cleared ? null : normalizeWhatsapp(rawWhatsapp);
+  if (whatsapp === undefined) return reply.code(400).send({ error: "invalid_whatsapp", message: "Informe o WhatsApp com DDD, por exemplo (11) 98765-4321, ou deixe em branco." });
+  const { store } = await getServices();
+  await store.updateTenant(principal.tenantId, { name, whatsapp });
+  return { ...(await store.getTenant(principal.tenantId))!, role: principal.role };
+});
 
 // History and audit (operators)
 app.get("/api/v1/estimates", async (request, reply) => {

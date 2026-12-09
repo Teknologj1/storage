@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   bucket text NOT NULL, window_start timestamptz NOT NULL, hits integer NOT NULL,
   PRIMARY KEY (bucket, window_start)
 );
+-- Quote requests from the public page. Contact data lives only here, so it can be deleted on schedule.
+CREATE TABLE IF NOT EXISTS quote_requests (
+  id uuid PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  estimate_id uuid NOT NULL UNIQUE REFERENCES estimates(id) ON DELETE CASCADE,
+  code text NOT NULL, name text NOT NULL, whatsapp text NOT NULL, email text,
+  status text NOT NULL DEFAULT 'nova' CHECK (status IN ('nova', 'em_atendimento', 'cotacao_enviada', 'fechada', 'perdida')),
+  notes text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, code)
+);
+CREATE INDEX IF NOT EXISTS quote_requests_tenant_created_idx ON quote_requests(tenant_id, created_at DESC);
 DO $$
 DECLARE t text;
 BEGIN
@@ -50,9 +60,16 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenant_members') AND attname = 'user_id' AND NOT attisdropped) THEN
     ALTER TABLE tenant_members ADD COLUMN user_id text;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'whatsapp' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN whatsapp text;
+  END IF;
+  -- Photos sent for the estimate: the team sees them in the quote, and a quote keeps them for 30 days.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('estimates') AND attname = 'photo_asset_ids' AND NOT attisdropped) THEN
+    ALTER TABLE estimates ADD COLUMN photo_asset_ids text[];
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
-  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events'] LOOP
+  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests'] LOOP
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(t)) THEN
       EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     END IF;
