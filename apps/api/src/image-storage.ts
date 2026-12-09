@@ -20,7 +20,7 @@ export class SupabaseImageStorage implements ImageStorage {
   private readonly bucket: string;
   constructor(url: string, serviceRoleKey: string, bucket = "estimate-photos") {
     this.baseUrl = url.replace(/\/$/, "") + "/storage/v1/object";
-    this.headers = { apikey: serviceRoleKey, authorization: `Bearer ${serviceRoleKey}` };
+    this.headers = { apikey: serviceRoleKey };
     this.bucket = bucket;
     this.bucketUrl = `${this.baseUrl}/${encodeURIComponent(this.bucket)}`;
   }
