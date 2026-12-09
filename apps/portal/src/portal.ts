@@ -22,6 +22,7 @@ function go(view: string): void {
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
   const names: Record<string, string> = { home: "Visão geral", estimate: "Nova estimativa", boxes: "Catálogo de boxes", history: "Histórico" };
   $("#crumb").textContent = names[view] ?? "Boxly";
+  document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
   if (view === "history") renderHistory();
 }
