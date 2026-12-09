@@ -12,6 +12,8 @@ const skip = databaseUrl ? false : "defina TEST_DATABASE_URL para rodar os teste
 const PASSWORD = "senha-de-teste";
 const OWNER = "dona@boxly.test";
 const OTHER = "outro@boxly.test";
+/** Also in OWNER_EMAILS: protected from changes made in the portal. */
+const SECOND_OWNER = "socia@boxly.test";
 
 type App = typeof import("../src/server.js")["app"];
 type Inject = Awaited<ReturnType<App["inject"]>>;
@@ -33,7 +35,7 @@ before(async () => {
   uploadDir = await mkdtemp(join(tmpdir(), "boxly-uploads-"));
   for (const name of ["VERCEL", "SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY", "DAILY_ESTIMATE_LIMIT", "POSTGRES_URL"]) delete process.env[name];
   Object.assign(process.env, {
-    DATABASE_URL: databaseUrl, OWNER_EMAILS: OWNER, LOCAL_AUTH_PASSWORD: PASSWORD,
+    DATABASE_URL: databaseUrl, OWNER_EMAILS: `${OWNER}, ${SECOND_OWNER}`, LOCAL_AUTH_PASSWORD: PASSWORD,
     UPLOAD_DIR: uploadDir, VISION_PROVIDER: "demo", CRON_SECRET: "segredo-do-cron",
   });
   ({ app, closeServices } = await import("../src/server.js"));
@@ -234,6 +236,84 @@ test("the daily estimate limit protects each operation", { skip }, async () => {
   } finally {
     delete process.env.DAILY_ESTIMATE_LIMIT;
   }
+});
+
+test("owners manage the team: new account with a temporary password, roles, reset and removal", { skip }, async () => {
+  const ip = "10.0.1.1";
+  const owner = cookiesOf(await login(OTHER, PASSWORD, ip));
+  const json = (cookie: string) => ({ cookie, "content-type": "application/json" });
+  const team = await app.inject({ method: "GET", url: "/api/v1/team", headers: { cookie: owner } });
+  assert.equal(team.statusCode, 200);
+  assert.equal(team.json().canCreateAccounts, true);
+  assert.deepEqual(team.json().members.map((m: { email: string; you: boolean }) => [m.email, m.you]), [[OTHER, true]]);
+
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/team", headers: json(owner), payload: { email: "não é e-mail" } })).json().error, "invalid_email");
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/team", headers: json(owner), payload: { email: "nova@boxly.test", role: "admin" } })).json().error, "invalid_role");
+  const added = await app.inject({ method: "POST", url: "/api/v1/team", headers: json(owner), payload: { email: " Nova@Boxly.test ", role: "operator" } });
+  assert.equal(added.statusCode, 201);
+  assert.equal(added.json().account, "created");
+  const temporary: string = added.json().temporaryPassword;
+  assert.match(temporary, /^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$/);
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/team", headers: json(owner), payload: { email: "nova@boxly.test" } })).statusCode, 409);
+
+  // The new person signs in with the temporary password and must choose their own before working.
+  assert.equal((await login("nova@boxly.test", PASSWORD, ip)).statusCode, 401);
+  const first = await login("nova@boxly.test", temporary, ip);
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.json().user.mustChangePassword, true);
+  assert.equal(first.json().tenant.id, "outra");
+  let nova = cookiesOf(first);
+  const blocked = await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: nova } });
+  assert.equal(blocked.statusCode, 403);
+  assert.equal(blocked.json().error, "password_change_required");
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: nova } })).json().user.mustChangePassword, true);
+  const change = (currentPassword: string, newPassword: string) =>
+    app.inject({ method: "POST", url: "/api/v1/auth/password", headers: json(nova), payload: { currentPassword, newPassword } });
+  assert.equal((await change("errada", "Nova-senha-123")).json().error, "invalid_current_password");
+  assert.equal((await change(temporary, "curta1")).json().error, "weak_password");
+  assert.equal((await change(temporary, "somenteletras")).json().error, "weak_password");
+  const changed = await change(temporary, "Nova-senha-123");
+  assert.equal(changed.statusCode, 200);
+  assert.equal(changed.json().user.mustChangePassword, false);
+  nova = cookiesOf(changed, nova);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: nova } })).statusCode, 200);
+  assert.equal((await login("nova@boxly.test", temporary, ip)).statusCode, 401);
+  assert.equal((await login("nova@boxly.test", "Nova-senha-123", ip)).json().user.mustChangePassword, false);
+
+  // Operators do not manage the team; owners change roles, but never their own.
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/team", headers: { cookie: nova } })).json().error, "owner_required");
+  assert.equal((await app.inject({ method: "PATCH", url: "/api/v1/team/" + encodeURIComponent(OTHER), headers: json(owner), payload: { role: "operator" } })).json().error, "member_is_you");
+  assert.equal((await app.inject({ method: "PATCH", url: "/api/v1/team/nova%40boxly.test", headers: json(owner), payload: { role: "owner" } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/team", headers: { cookie: nova } })).statusCode, 200);
+
+  // Forgotten password: the owner generates a new temporary one; the old password stops working.
+  const reset = await app.inject({ method: "POST", url: "/api/v1/team/nova%40boxly.test/reset-password", headers: { cookie: owner } });
+  assert.equal(reset.statusCode, 200);
+  assert.equal((await login("nova@boxly.test", "Nova-senha-123", ip)).statusCode, 401);
+  assert.equal((await login("nova@boxly.test", reset.json().temporaryPassword, ip)).json().user.mustChangePassword, true);
+
+  // An account that already exists keeps its password, and one that opens another operation is not reset from here.
+  const existing = await app.inject({ method: "POST", url: "/api/v1/team", headers: json(owner), payload: { email: OWNER, role: "operator" } });
+  assert.equal(existing.json().account, "existing");
+  assert.equal(existing.json().temporaryPassword, undefined);
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/team/" + encodeURIComponent(OWNER) + "/reset-password", headers: { cookie: owner } })).json().error, "member_shared");
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/team/" + encodeURIComponent(OWNER), headers: { cookie: owner } })).statusCode, 200);
+
+  // Removing access works at once, even for an open session.
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/team/nova%40boxly.test", headers: { cookie: owner } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: nova } })).json().error, "no_tenant_access");
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/team/nova%40boxly.test", headers: { cookie: owner } })).statusCode, 404);
+});
+
+test("owners from OWNER_EMAILS are protected in the portal", { skip }, async () => {
+  const owner = cookiesOf(await login(OWNER, PASSWORD, "10.0.1.2"));
+  const members = (await app.inject({ method: "GET", url: "/api/v1/team", headers: { cookie: owner } })).json().members;
+  assert.equal(members.find((m: { email: string }) => m.email === SECOND_OWNER).protected, true);
+  for (const request of [
+    { method: "PATCH" as const, url: "/api/v1/team/" + encodeURIComponent(SECOND_OWNER), payload: { role: "operator" } },
+    { method: "DELETE" as const, url: "/api/v1/team/" + encodeURIComponent(SECOND_OWNER) },
+    { method: "POST" as const, url: "/api/v1/team/" + encodeURIComponent(SECOND_OWNER) + "/reset-password" },
+  ]) assert.equal((await app.inject({ ...request, headers: { cookie: owner } })).json().error, "member_protected");
 });
 
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {

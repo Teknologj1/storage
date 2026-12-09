@@ -1,11 +1,13 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
     atendimento própria, que só enxerga as estimativas criadas nela. Erros respondem `{ error, message }` em português.
+    Quem entrou com senha temporária recebe `403 password_change_required` nas rotas de operador até criar a própria
+    senha em `/v1/auth/password`.
 servers:
   - url: /api
     description: Mesmo domínio do portal (Vercel)
@@ -71,6 +73,114 @@ paths:
       security: []
       responses:
         "200": { description: Cookies removidos }
+  /v1/auth/password:
+    post:
+      summary: Trocar a própria senha (Minha conta)
+      description: Obrigatório depois de entrar com uma senha temporária. Confere a senha atual (conta no limite de login por e-mail) e grava novos cookies.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string, description: Senha atual ou a senha temporária recebida }
+                newPassword: { type: string, minLength: 8, maxLength: 72, description: Letras e números }
+      responses:
+        "200": { description: Senha trocada; sessão nova, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "400": { description: "Senha atual incorreta (`invalid_current_password`) ou nova senha fraca (`weak_password`)" }
+        "401": { description: Sem sessão }
+        "503": { description: "Sem `SUPABASE_SECRET_KEY` no servidor (`auth_admin_not_configured`)" }
+  /v1/team:
+    get:
+      summary: Listar a equipe da operação (somente donos)
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      responses:
+        "200":
+          description: Pessoas com acesso e se o servidor pode criar contas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  canCreateAccounts: { type: boolean }
+                  members: { type: array, items: { $ref: "#/components/schemas/TeamMember" } }
+        "403": { description: "Não é dono (`owner_required`) ou precisa trocar a senha (`password_change_required`)" }
+    post:
+      summary: Adicionar pessoa à equipe (somente donos)
+      description: Cria a conta no Supabase Auth, já confirmada, com uma senha temporária que só aparece nesta resposta. Se o e-mail já tiver conta, a senha não muda e só o acesso é concedido. Limite de 30 cadastros por hora por operação.
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                role: { type: string, enum: [operator, owner], default: operator }
+      responses:
+        "201":
+          description: Acesso concedido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  member: { $ref: "#/components/schemas/TeamMember" }
+                  account: { type: string, enum: [created, existing] }
+                  temporaryPassword: { type: string, description: Só quando a conta foi criada agora }
+        "400": { description: "E-mail (`invalid_email`) ou papel (`invalid_role`) inválidos" }
+        "403": { description: Não é dono }
+        "409": { description: "Já faz parte da equipe (`member_exists`)" }
+        "503": { description: "Sem `SUPABASE_SECRET_KEY` no servidor (`auth_admin_not_configured`)" }
+  /v1/team/{email}:
+    parameters:
+      - $ref: "#/components/parameters/MemberEmail"
+    patch:
+      summary: Mudar o papel de uma pessoa (somente donos)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [operator, owner] }
+      responses:
+        "200": { description: Papel alterado }
+        "404": { description: "Não faz parte da equipe (`member_not_found`)" }
+        "409": { description: "Você mesmo (`member_is_you`) ou dono definido em OWNER_EMAILS (`member_protected`)" }
+    delete:
+      summary: Remover o acesso à operação (somente donos)
+      description: Vale na hora, inclusive para sessões abertas. A conta de login continua no Supabase Auth.
+      responses:
+        "200": { description: Acesso removido }
+        "404": { description: Não faz parte da equipe }
+        "409": { description: "Você mesmo (`member_is_you`) ou dono definido em OWNER_EMAILS (`member_protected`)" }
+  /v1/team/{email}/reset-password:
+    parameters:
+      - $ref: "#/components/parameters/MemberEmail"
+    post:
+      summary: Gerar nova senha temporária (somente donos)
+      description: A senha anterior para de funcionar e a pessoa cria uma nova no próximo acesso.
+      responses:
+        "200":
+          description: Nova senha temporária, mostrada só nesta resposta
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email: { type: string }
+                  temporaryPassword: { type: string }
+        "404": { description: "Não faz parte da equipe ou ainda sem conta de login (`account_not_found`)" }
+        "409": { description: "Você mesmo, dono de OWNER_EMAILS, ou conta que também abre outra operação (`member_shared`)" }
   /v1/uploads:
     post:
       summary: Upload temporário de uma imagem (operador)
@@ -250,6 +360,12 @@ components:
       required: false
       description: Operação desejada, quando o usuário pertence a mais de uma. Sem ele, vale a primeira.
       schema: { type: string }
+    MemberEmail:
+      in: path
+      name: email
+      required: true
+      description: E-mail da pessoa, codificado para URL
+      schema: { type: string, format: email }
     EstimateId:
       in: path
       name: id
@@ -342,9 +458,17 @@ components:
     Session:
       type: object
       properties:
-        user: { type: object, properties: { email: { type: string } } }
+        user: { type: object, properties: { email: { type: string }, mustChangePassword: { type: boolean, description: Entrou com senha temporária e precisa criar a própria } } }
         tenant: { $ref: "#/components/schemas/TenantAccess" }
         tenants: { type: array, items: { $ref: "#/components/schemas/TenantAccess" } }
+    TeamMember:
+      type: object
+      properties:
+        email: { type: string }
+        role: { type: string, enum: [owner, operator] }
+        createdAt: { type: string, format: date-time }
+        you: { type: boolean }
+        protected: { type: boolean, description: Dono definido em OWNER_EMAILS; não pode ser alterado pelo portal }
     TenantAccess:
       type: object
       properties:

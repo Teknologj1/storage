@@ -26,17 +26,23 @@ async function api(path: string, init: RequestInit = {}): Promise<any> {
 /** A 401 means the session ended: go back to the login screen. Other errors are shown where they happened. */
 function handleFailure(error: unknown, fallback: string): void {
   if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+  if (error instanceof ApiError && error.code === "password_change_required") { requirePasswordChange(); return; }
   alert(error instanceof Error ? error.message : fallback);
 }
 
 function go(view: string): void {
+  // Someone who signed in with a temporary password only sees Minha conta until they choose their own.
+  if (document.body.classList.contains("must-change")) view = "account";
+  if (view === "team" && !document.body.classList.contains("is-owner")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
-  const names: Record<string, string> = { home: "Visão geral", estimate: "Nova estimativa", boxes: "Catálogo de boxes", history: "Histórico" };
+  const names: Record<string, string> = { home: "Visão geral", estimate: "Nova estimativa", boxes: "Catálogo de boxes", history: "Histórico", team: "Equipe", account: "Minha conta" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
   if (view === "history") renderHistory();
+  if (view === "team") void loadTeam();
+  if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
 document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => go(el.dataset.view!)));
 document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventListener("click", () => go(el.dataset.go!)));
@@ -98,11 +104,17 @@ document.addEventListener("space-estimate-created", async () => {
 
 // ---------------------------------------------------------------------------
 // Session
-interface SessionInfo { user: { email: string }; tenant: { id: string; name: string; role: string; customerPath?: string } }
+interface SessionInfo { user: { email: string; mustChangePassword?: boolean }; tenant: { id: string; name: string; role: string; customerPath?: string } }
+let current: SessionInfo | undefined;
 
 function showLogin(message?: string): void {
   tenantId = "";
+  current = undefined;
   document.body.classList.add("signed-out");
+  document.body.classList.remove("is-owner", "must-change");
+  // A temporary password shown in Equipe must not stay on screen for the next person.
+  $("#teamResult").hidden = true;
+  ($("#teamMessage") as HTMLTextAreaElement).value = "";
   const error = $("#loginError");
   error.hidden = !message;
   error.textContent = message ?? "";
@@ -114,9 +126,13 @@ window.addEventListener("hashchange", () => {
   if (location.hash === "#entrar" && document.body.classList.contains("signed-out")) ($("#loginEmail") as HTMLInputElement).focus();
 });
 function applySession(session: SessionInfo): void {
+  current = session;
   tenantId = session.tenant.id;
   document.body.classList.remove("signed-out");
+  document.body.classList.toggle("is-owner", session.tenant.role === "owner");
+  document.body.classList.toggle("must-change", session.user.mustChangePassword === true);
   $("#who").textContent = session.user.email;
+  $("#accountEmail").textContent = session.user.email;
   $("#tenantName").textContent = session.tenant.name;
   document.querySelector("space-estimator")?.setAttribute("tenant-id", tenantId);
   const link = location.origin + (session.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId));
@@ -124,8 +140,13 @@ function applySession(session: SessionInfo): void {
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
   if (location.hash === "#entrar") history.replaceState(null, "", location.pathname);
-  go("home");
+  go(session.user.mustChangePassword ? "account" : "home");
 }
+function requirePasswordChange(): void {
+  document.body.classList.add("must-change");
+  go("account");
+}
+$("#who").addEventListener("click", () => go("account"));
 $("#loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget as HTMLFormElement;
@@ -140,7 +161,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
     const session = await api("/v1/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
     form.reset();
     applySession(session);
-    await loadData();
+    if (!session.user.mustChangePassword) await loadData();
   } catch (error) {
     showLogin(error instanceof Error ? error.message : "Não foi possível entrar.");
   } finally {
@@ -206,9 +227,150 @@ async function loadData(): Promise<void> {
     $("#recentRows").innerHTML = '<tr><td colspan="5">A API não respondeu. Tente reconectar após conferir o ambiente.</td></tr>';
   }
 }
+// ---------------------------------------------------------------------------
+// Minha conta: change your own password (required after signing in with a temporary one)
+function formMessage(selector: string, text: string, ok = false): void {
+  const el = $(selector);
+  el.textContent = text;
+  el.className = "formmsg" + (ok ? " ok" : "");
+  el.hidden = !text;
+}
+$("#passwordForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const data = new FormData(form);
+  const currentPassword = String(data.get("currentPassword") ?? "");
+  const newPassword = String(data.get("newPassword") ?? "");
+  if (newPassword !== String(data.get("confirmPassword") ?? "")) { formMessage("#passwordMsg", "As duas senhas novas não são iguais."); return; }
+  if (newPassword.length < 8 || !/[0-9]/.test(newPassword) || !/[A-Za-zÀ-ÿ]/.test(newPassword)) {
+    formMessage("#passwordMsg", "Use pelo menos 8 caracteres, com letras e números."); return;
+  }
+  const button = form.querySelector("button") as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    const wasForced = document.body.classList.contains("must-change");
+    const session = await api("/v1/auth/password", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ currentPassword, newPassword }) });
+    form.reset();
+    if (wasForced) {
+      applySession(session);
+      await loadData();
+    } else {
+      formMessage("#passwordMsg", "Senha alterada. Use a nova senha no próximo acesso.", true);
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#passwordMsg", error instanceof Error ? error.message : "Não foi possível alterar a senha.");
+  } finally { button.disabled = false; }
+});
+
+// ---------------------------------------------------------------------------
+// Equipe (owners): the API creates the login and returns a temporary password shown only once.
+interface TeamMember { email: string; role: "owner" | "operator"; createdAt?: string; you: boolean; protected: boolean }
+const roleName = (role: string) => role === "owner" ? "Dono" : "Operador";
+const teamPath = (email: string) => "/v1/team/" + encodeURIComponent(email);
+
+async function loadTeam(): Promise<void> {
+  try {
+    const team = await api("/v1/team");
+    const note = $("#teamNote");
+    note.hidden = team.canCreateAccounts;
+    note.textContent = team.canCreateAccounts ? "" : "Para criar contas pelo portal, configure SUPABASE_SECRET_KEY no serviço da API na Vercel e faça Redeploy.";
+    renderTeam(team.members);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    $("#teamRows").innerHTML = '<tr><td colspan="4">' + esc(error instanceof Error ? error.message : "Não foi possível carregar a equipe.") + '</td></tr>';
+  }
+}
+function renderTeam(members: TeamMember[]): void {
+  $("#teamRows").innerHTML = members.map((m) => {
+    const actions = m.you ? '<span class="muted">Você</span>'
+      : m.protected ? '<span class="muted">Definido na Vercel</span>'
+      : '<div class="rowactions"><button class="btn light" data-act="role" data-email="' + esc(m.email) + '" data-role="' + (m.role === "owner" ? "operator" : "owner") + '">' +
+        (m.role === "owner" ? "Tornar operador" : "Tornar dono") + '</button><button class="btn light" data-act="reset" data-email="' + esc(m.email) +
+        '">Nova senha</button><button class="btn danger" data-act="remove" data-email="' + esc(m.email) + '">Remover</button></div>';
+    return '<tr><td><strong>' + esc(m.email) + '</strong></td><td><span class="badge ' + (m.role === "owner" ? "" : "off") + '">' + roleName(m.role) +
+      '</span></td><td>' + (m.createdAt ? new Date(m.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + actions + '</td></tr>';
+  }).join("") || '<tr><td colspan="4" class="muted">Ninguém na equipe ainda.</td></tr>';
+  document.querySelectorAll<HTMLButtonElement>("#teamRows [data-act]").forEach((button) => button.addEventListener("click", () => void teamAction(button)));
+}
+function showCredentials(title: string, hint: string, message: string, email: string): void {
+  $("#teamResultTitle").textContent = title;
+  $("#teamResultHint").textContent = hint;
+  ($("#teamMessage") as HTMLTextAreaElement).value = message;
+  $("#whatsTeamMessage").setAttribute("href", "https://wa.me/?text=" + encodeURIComponent(message));
+  $("#mailTeamMessage").setAttribute("href", "mailto:" + encodeURIComponent(email) + "?subject=" + encodeURIComponent("Seu acesso ao Boxly") + "&body=" + encodeURIComponent(message));
+  $("#teamResult").hidden = false;
+  $("#teamResult").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function accessMessage(email: string, password?: string): string {
+  const operation = current?.tenant.name ? " (" + current.tenant.name + ")" : "";
+  const lines = ["Olá! Seu acesso à área da equipe do Boxly" + operation + " está pronto.", "", "Endereço: " + location.origin + "/#entrar", "E-mail: " + email];
+  if (password) lines.push("Senha temporária: " + password, "", "No primeiro acesso, você vai criar uma senha só sua.");
+  else lines.push("", "Entre com a senha que você já usa no Boxly.");
+  return lines.join("\n");
+}
+$("#teamForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const data = new FormData(form);
+  const email = String(data.get("email") ?? "").trim().toLowerCase();
+  const role = String(data.get("role") ?? "operator");
+  const button = form.querySelector("button") as HTMLButtonElement;
+  formMessage("#teamError", "");
+  button.disabled = true;
+  try {
+    const result = await api("/v1/team", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, role }) });
+    form.reset();
+    if (result.temporaryPassword) {
+      showCredentials("Acesso criado para " + email, "Envie a mensagem abaixo para a pessoa. A senha temporária aparece só agora: copie antes de fechar.", accessMessage(email, result.temporaryPassword), email);
+    } else {
+      showCredentials(email + " foi incluído na equipe", "Este e-mail já tinha uma conta de login, então a senha continua a mesma. Avise a pessoa:", accessMessage(email), email);
+    }
+    await loadTeam();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#teamError", error instanceof Error ? error.message : "Não foi possível adicionar.");
+  } finally { button.disabled = false; }
+});
+async function teamAction(button: HTMLButtonElement): Promise<void> {
+  const email = button.dataset.email!;
+  const act = button.dataset.act;
+  if (act === "remove" && !confirm("Remover o acesso de " + email + " a esta operação? A pessoa sai na hora.")) return;
+  if (act === "reset" && !confirm("Gerar uma nova senha temporária para " + email + "? A senha atual dessa pessoa deixa de funcionar.")) return;
+  button.disabled = true;
+  try {
+    if (act === "role") {
+      await api(teamPath(email), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: button.dataset.role }) });
+    } else if (act === "remove") {
+      await api(teamPath(email), { method: "DELETE" });
+    } else if (act === "reset") {
+      const result = await api(teamPath(email) + "/reset-password", { method: "POST" });
+      showCredentials("Nova senha para " + email, "Envie a mensagem abaixo para a pessoa. A senha temporária aparece só agora: copie antes de fechar.", accessMessage(email, result.temporaryPassword), email);
+    }
+    await loadTeam();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    alert(error instanceof Error ? error.message : "Não foi possível concluir.");
+    button.disabled = false;
+  }
+}
+$("#copyTeamMessage").addEventListener("click", async () => {
+  const area = $("#teamMessage") as HTMLTextAreaElement;
+  try { await navigator.clipboard.writeText(area.value); }
+  catch { area.select(); document.execCommand("copy"); }
+  $("#copyTeamMessage").textContent = "Copiada";
+  setTimeout(() => { $("#copyTeamMessage").textContent = "Copiar mensagem"; }, 2000);
+});
+$("#closeTeamResult").addEventListener("click", () => {
+  $("#teamResult").hidden = true;
+  ($("#teamMessage") as HTMLTextAreaElement).value = "";
+});
+
 async function init(): Promise<void> {
   try {
-    applySession(await api("/v1/auth/session"));
+    const session = await api("/v1/auth/session");
+    applySession(session);
+    if (session.user.mustChangePassword) return;
   } catch (error) {
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
       // 401: not signed in (no message needed). 403: signed in without access to any operation.

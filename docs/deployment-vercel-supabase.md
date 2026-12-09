@@ -34,16 +34,29 @@
 
 A página inicial (`https://<seu-domínio>/`) tem um menu com duas entradas: **Estimar meu espaço**, para clientes, sem login, e **Área da equipe**, com o login. O cliente também pode abrir direto `https://<seu-domínio>/estimar/`.
 
-1. No Supabase, abra **Authentication → Users → Add user → Create new user**, informe o e-mail e uma senha e marque **Auto Confirm User**. Repita para cada pessoa da equipe.
-2. Na Vercel, cadastre `OWNER_EMAILS` com esses e-mails separados por vírgula (por exemplo `ana@empresa.com.br,joao@empresa.com.br`) e faça **Redeploy**. Na primeira requisição, a API dá a eles acesso de dono à operação `demo-tenant`, onde já estão o catálogo e o histórico atuais.
+Só o primeiro dono é cadastrado à mão. O resto da equipe é cadastrado pelo próprio portal.
+
+1. No Supabase, abra **Authentication → Users → Add user → Create new user**, informe o **seu** e-mail e uma senha e marque **Auto Confirm User**.
+2. Na Vercel, cadastre `OWNER_EMAILS` com esse e-mail (sem aspas; para mais de um dono, separe por vírgula) e faça **Redeploy**. Na primeira requisição, a API dá a esse e-mail acesso de dono à operação `demo-tenant`, onde já estão o catálogo e o histórico atuais.
 3. Entre no portal com o e-mail e a senha. Para sair, use **Sair** no topo.
-4. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Página do cliente**.
+4. Para cadastrar a equipe, abra **Equipe** no menu, informe o e-mail e o papel (**Operador** ou **Dono**) e clique em **Adicionar à equipe**. O Boxly cria a conta no Supabase Auth e mostra uma **senha temporária**, junto com uma mensagem pronta para copiar ou enviar por WhatsApp ou e-mail. A senha aparece só nessa hora. Não é preciso abrir o Supabase.
+5. No primeiro acesso, a pessoa entra com a senha temporária e é levada a **Minha conta** para criar uma senha própria. Até fazer isso, ela não acessa mais nada.
+6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Página do cliente**.
+
+No menu **Equipe**, o dono também pode:
+
+- **Tornar dono / Tornar operador**: muda o papel. Ninguém muda o próprio papel, então sempre fica pelo menos um dono.
+- **Nova senha**: para quem esqueceu a senha. Gera outra senha temporária; a senha antiga para de funcionar.
+- **Remover**: tira o acesso à operação na hora, mesmo de quem está com a sessão aberta. A conta de login continua no Supabase, mas não abre mais nada.
+
+Os donos de `OWNER_EMAILS` aparecem como **Definido na Vercel** e não podem ser alterados pelo portal. Se o e-mail adicionado já tiver conta no Supabase (por exemplo, cadastrada à mão), a senha continua a mesma e o portal só dá o acesso. Cada pessoa troca a própria senha em **Minha conta** (clique no e-mail no topo).
 
 Como funciona:
 
 - O login passa pela API (`/api/v1/auth/login`), que consulta o Supabase Auth com a chave do servidor; o portal não recebe nenhuma chave do Supabase. A sessão fica em cookies HttpOnly, que o JavaScript da página não lê. Se `SUPABASE_PUBLISHABLE_KEY` (ou `SUPABASE_ANON_KEY`) existir, ela é usada nessas chamadas.
 - A operação de cada requisição vem do login (tabela `tenant_members`), nunca só de um parâmetro. Um operador não vê catálogo, estimativas nem auditoria de outra operação.
-- Retirar um e-mail de `OWNER_EMAILS` não remove o acesso já concedido. Para remover, apague a linha em `tenant_members` (SQL Editor) ou o usuário no Supabase Auth.
+- As contas da equipe são criadas pela API com a Admin API do Supabase Auth, usando `SUPABASE_SECRET_KEY` (ou a `service_role`). A conta já nasce confirmada; o aviso de senha temporária fica em `app_metadata`, que só a chave do servidor altera.
+- Retirar um e-mail de `OWNER_EMAILS` não remove o acesso já concedido. Depois do Redeploy, outro dono pode removê-lo pelo menu **Equipe**.
 - Cada visitante da página pública recebe uma sessão de atendimento de 24 horas, que só enxerga as fotos e estimativas criadas nela. O operador vê todas no histórico.
 - Limites: 8 tentativas de login por e-mail e 20 por endereço a cada 15 minutos; por sessão de cliente, 60 imagens e 6 estimativas por hora (por pessoa da equipe, 400 imagens e 60 estimativas); e no máximo `DAILY_ESTIMATE_LIMIT` estimativas por operação em 24 horas (padrão 200), o que também limita o custo com IA.
 - Todas as tabelas têm Row Level Security ligado e nenhuma política. Assim, a Data API do Supabase (chave publishable/anon) não lê nem altera nada; a API conecta como dona das tabelas e não é afetada.
@@ -71,6 +84,8 @@ Como funciona:
 | `openai_key_missing` | Cadastre `OPENAI_API_KEY` ou volte `VISION_PROVIDER` para `demo`. |
 | `auth_key_rejected` | O Supabase Auth recusou a chave. Confira `SUPABASE_SECRET_KEY` ou `SUPABASE_PUBLISHABLE_KEY`. |
 | `auth_unreachable` | A API não alcançou o Supabase Auth. Confira `SUPABASE_URL`. |
+| `auth_admin_rejected` | O Supabase recusou a chave de administrador ao criar ou alterar contas da equipe. `SUPABASE_SECRET_KEY` precisa ser a Secret key (`sb_secret_...`) ou a `service_role`, não a publishable. |
+| `auth_admin_not_configured` | O menu **Equipe** não cria contas sem `SUPABASE_SECRET_KEY` no serviço da API. Cadastre e faça Redeploy. |
 
 No login:
 
@@ -78,7 +93,7 @@ No login:
 | --- | --- |
 | E-mail ou senha incorretos | Confira o usuário em Authentication → Users; se preciso, defina uma nova senha lá. |
 | `email_not_confirmed` | Confirme o usuário no Supabase ou recrie-o com **Auto Confirm User**. |
-| `no_tenant_access` ("Senha correta, mas...") | O login funcionou, mas o e-mail não está em `OWNER_EMAILS` (ou em `tenant_members`), ou a variável não existe no projeto. Cadastre-a sem aspas, marque Production e faça Redeploy. Em `/api/readyz`, `config.ownerEmails` deve aparecer `true`. |
+| `no_tenant_access` ("Senha correta, mas...") | O login funcionou, mas o e-mail não foi incluído por um dono no menu **Equipe** nem está em `OWNER_EMAILS`, ou a variável não existe no projeto. Cadastre-a sem aspas, marque Production e faça Redeploy. Em `/api/readyz`, `config.ownerEmails` deve aparecer `true`. |
 
 ## Limites e segurança antes de produção
 

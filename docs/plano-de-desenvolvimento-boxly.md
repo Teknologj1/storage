@@ -42,7 +42,8 @@ Já existem:
 - Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
 - Interface e mensagens da API em português; aba do navegador com o nome Boxly e ícone próprio.
-- Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e donos definidos por `OWNER_EMAILS`.
+- Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e primeiros donos definidos por `OWNER_EMAILS`.
+- Menu **Equipe** para donos: cadastro com senha temporária, papéis, nova senha e remoção; troca de senha obrigatória no primeiro acesso.
 - Página inicial com menu para cliente (**Estimar meu espaço**) e equipe (**Área da equipe**).
 - Página pública do cliente (`/estimar/`, ou `/estimar/?empresa=<operação>` para outras operações) com sessão de atendimento de 24 horas.
 - Limites de uso no PostgreSQL (login, sessões, imagens, estimativas e cota diária por operação) e RLS ligado em todas as tabelas.
@@ -111,7 +112,7 @@ As variáveis abaixo são nomes de configuração. Os valores secretos devem per
 - `SUPABASE_URL`, `SUPABASE_SECRET_KEY`: acesso server-side ao projeto e ao bucket privado.
 - `SUPABASE_STORAGE_BUCKET`: nome do bucket.
 - `SUPABASE_PUBLISHABLE_KEY` (opcional): chave pública usada no login; sem ela, a API usa a secret key.
-- `OWNER_EMAILS`: e-mails da equipe com acesso de dono à operação principal.
+- `OWNER_EMAILS`: primeiros donos da operação principal (o restante da equipe é cadastrado pelo menu Equipe).
 - `DAILY_ESTIMATE_LIMIT` (opcional): estimativas por operação em 24 horas (padrão 200).
 - `LOCAL_AUTH_PASSWORD`: apenas no desenvolvimento local sem Supabase.
 - `VISION_PROVIDER`: `demo` ou `openai`.
@@ -142,8 +143,9 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 - [x] Aplicar autorização tenant-scoped em catálogo, imagens, estimativas e auditoria.
 - [x] Adicionar rate limiting, limites de uso e proteção contra abuso de upload.
 - [x] Ligar RLS nas tabelas para fechar a Data API do Supabase.
-- [ ] Gerir a equipe pelo portal: convidar, definir papel (dono/operador) e remover acesso.
-- [ ] Recuperação de senha pelo portal.
+- [x] Gerir a equipe pelo portal: cadastrar por e-mail com senha temporária, definir papel (dono/operador), gerar nova senha e remover acesso.
+- [x] Troca de senha obrigatória no primeiro acesso e **Minha conta → Alterar senha** para todos.
+- [ ] Recuperação de senha por e-mail, sem depender de um dono (exige SMTP próprio no Supabase).
 - [ ] Definir consentimento, retenção e exclusão para fotos e quadros de vídeo, incluindo exclusão imediata pelo cliente.
 - [ ] Revisar CORS, segredos, logs e política de privacidade; publicar a política na página do cliente.
 - [ ] Permitir renomear a operação e criar novas operações pelo portal.

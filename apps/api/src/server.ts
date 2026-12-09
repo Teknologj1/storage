@@ -6,13 +6,13 @@ import { ALGORITHM_VERSION, recommendBox, type DetectedItem, type EstimateReques
 import { DemoVisionProvider, type VisionAnalysisProvider } from "@espaco/vision-provider";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
-import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
+import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
 import { PostgresStore, type EstimateRecord, type Membership } from "./persistence.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.4.0";
+export const API_VERSION = "0.5.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -161,9 +161,10 @@ async function createServices(): Promise<Services> {
     images = new LocalImageStorage(readEnv(ENV.uploadDir));
   }
   // Operators sign in with Supabase Auth. Local development without Supabase uses LOCAL_AUTH_PASSWORD.
+  // The secret key also lets owners create team accounts from the portal (Equipe menu).
   const authKey = readEnv(ENV.supabasePublicKey) ?? supabaseKey;
   const auth: AuthProvider = supabaseUrl && authKey
-    ? new SupabaseAuthProvider(supabaseUrl, authKey)
+    ? new SupabaseAuthProvider(supabaseUrl, authKey, supabaseKey)
     : new LocalAuthProvider(readEnv(ENV.localAuthPassword));
 
   const store = new PostgresStore(postgresPoolConfig(databaseUrl), { serverless: isVercel });
@@ -272,9 +273,10 @@ function requestedTenant(request: FastifyRequest): string | undefined {
 /** Says whether OWNER_EMAILS is missing on the server or only lacks this e-mail; the login itself worked. */
 const noAccessMessage = (email: string) => ownerEmails().length === 0
   ? `Senha correta, mas a variável OWNER_EMAILS não está configurada no servidor. Cadastre ${email} em OWNER_EMAILS na Vercel e faça Redeploy.`
-  : `Senha correta, mas ${email} ainda não tem acesso a nenhuma operação. Inclua este e-mail em OWNER_EMAILS na Vercel e faça Redeploy.`;
+  : `Senha correta, mas ${email} ainda não tem acesso a nenhuma operação. Peça a um dono para incluir você no menu Equipe. Se você é o primeiro dono, inclua este e-mail em OWNER_EMAILS na Vercel e faça Redeploy.`;
 
-export const operator: Resolver = async (request, reply) => {
+/** Signed in and member of an operation, even if a temporary password still has to be replaced. */
+export const signedInOperator = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
   const cookies = parseCookies(request.headers.cookie);
   const accessToken = cookies[COOKIE.access];
   const refreshToken = cookies[COOKIE.refresh];
@@ -302,6 +304,22 @@ export const operator: Resolver = async (request, reply) => {
   const membership = requested ? memberships.find((m) => m.tenantId === requested) : memberships[0];
   if (!membership) throw new HttpError(403, "tenant_forbidden", "Você não tem acesso a esta operação.");
   return { kind: "operator", tenantId: membership.tenantId, role: membership.role, user, memberships };
+};
+
+/** An operator ready to work: someone who signed in with a temporary password must choose their own first. */
+export const operator = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
+  const principal = await signedInOperator(request, reply);
+  if (principal.user.mustChangePassword) {
+    throw new HttpError(403, "password_change_required", "Defina uma senha própria para continuar (Minha conta).");
+  }
+  return principal;
+};
+
+/** Owners manage the team of their operation. */
+const owner = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
+  const principal = await operator(request, reply);
+  if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem gerenciar a equipe.");
+  return principal;
 };
 
 export const customer: Resolver = async (request) => {
@@ -368,7 +386,7 @@ const LOGIN_LIMIT_MESSAGE = "Muitas tentativas de login. Aguarde 15 minutos e te
 /** Customer page address for an operation; the main operation also answers at plain /estimar/. */
 const customerPath = (tenantId: string) => tenantId === DEMO_TENANT ? "/estimar/" : `/estimar/?empresa=${encodeURIComponent(tenantId)}`;
 const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => ({
-  user: { email: user.email },
+  user: { email: user.email, mustChangePassword: user.mustChangePassword === true },
   tenant: { id: current.tenantId, name: current.tenantName, role: current.role, customerPath: customerPath(current.tenantId) },
   tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role })),
 });
@@ -390,6 +408,7 @@ app.post<{ Body: { email?: unknown; password?: unknown } }>("/api/v1/auth/login"
     return reply.code(403).send({ error: "no_tenant_access", message: noAccessMessage(session.user.email) });
   }
   setSessionCookies(request, reply, session);
+  await store.linkUserId(session.user.email, session.user.id);
   return sessionBody(session.user, memberships, memberships[0]!);
 });
 
@@ -404,9 +423,152 @@ app.post("/api/v1/auth/logout", async (request, reply) => {
 });
 
 app.get("/api/v1/auth/session", async (request, reply) => {
-  const principal = await operator(request, reply) as OperatorPrincipal;
+  const principal = await signedInOperator(request, reply);
   const current = principal.memberships.find((m) => m.tenantId === principal.tenantId)!;
   return sessionBody(principal.user, principal.memberships, current);
+});
+
+/** Rules for a password chosen by the person (temporary ones are generated by the server). */
+function passwordProblem(password: string): string | undefined {
+  if (password.length < MIN_PASSWORD_LENGTH) return `A nova senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`;
+  if (password.length > 72) return "A nova senha pode ter no máximo 72 caracteres.";
+  if (!/[A-Za-zÀ-ÿ]/.test(password) || !/[0-9]/.test(password)) return "Use letras e números na nova senha.";
+  return undefined;
+}
+
+function adminOf(auth: AuthProvider): AuthAdmin {
+  if (!auth.admin) {
+    throw new HttpError(503, "auth_admin_not_configured", "Para gerenciar contas, configure SUPABASE_SECRET_KEY (Secret key do Supabase) no serviço da API na Vercel e faça Redeploy.");
+  }
+  return auth.admin;
+}
+
+// Minha conta: everyone changes their own password (required after signing in with a temporary one).
+app.post<{ Body: { currentPassword?: unknown; newPassword?: unknown } }>("/api/v1/auth/password", async (request, reply) => {
+  const principal = await signedInOperator(request, reply);
+  const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
+  const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
+  if (!currentPassword || currentPassword.length > 256) {
+    return reply.code(400).send({ error: "invalid_password_request", message: "Informe a senha atual." });
+  }
+  const problem = passwordProblem(newPassword);
+  if (problem) return reply.code(400).send({ error: "weak_password", message: problem });
+  if (newPassword === currentPassword) return reply.code(400).send({ error: "weak_password", message: "A nova senha precisa ser diferente da atual." });
+  const { store, auth } = await getServices();
+  const admin = adminOf(auth);
+  const email = principal.user.email;
+  await limit(store, "login-email:" + email, 8, 900, LOGIN_LIMIT_MESSAGE);
+  const check = await auth.signIn(email, currentPassword);
+  if (!check) return reply.code(400).send({ error: "invalid_current_password", message: "A senha atual não confere." });
+  await auth.signOut(check.accessToken).catch(() => undefined);
+  await admin.setPassword(principal.user.id, newPassword, false);
+  // A fresh session, so the change shows up at once in every token.
+  const session = await auth.signIn(email, newPassword);
+  if (session) setSessionCookies(request, reply, session);
+  const current = principal.memberships.find((m) => m.tenantId === principal.tenantId)!;
+  return sessionBody(session?.user ?? { ...principal.user, mustChangePassword: false }, principal.memberships, current);
+});
+
+// ---------------------------------------------------------------------------
+// Equipe (owners): add people by e-mail, change their role, reset a forgotten password, remove access.
+// Accounts are created in Supabase Auth by the API with a temporary password the owner passes on.
+// OWNER_EMAILS (set on Vercel) only seeds the first owners of the main operation; those stay protected here.
+const isConfiguredOwner = (tenantId: string, email: string) => tenantId === DEMO_TENANT && ownerEmails().includes(email);
+const ROLES: ReadonlyArray<Membership["role"]> = ["owner", "operator"];
+const roleFrom = (value: unknown) => ROLES.find((role) => role === value);
+
+async function teamMember(store: PostgresStore, principal: OperatorPrincipal, rawEmail: string, action: "change" | "remove" | "reset") {
+  const email = normalizeEmail(rawEmail);
+  const member = EMAIL_RE.test(email) ? await store.getMember(principal.tenantId, email) : undefined;
+  if (!member) throw new HttpError(404, "member_not_found", "Esta pessoa não faz parte da equipe.");
+  if (email === principal.user.email) {
+    throw new HttpError(409, "member_is_you", action === "reset"
+      ? "Para trocar a sua própria senha, use Minha conta."
+      : "Você não pode alterar o seu próprio acesso. Peça a outro dono.");
+  }
+  if (isConfiguredOwner(principal.tenantId, email)) {
+    throw new HttpError(409, "member_protected", "Este dono foi definido em OWNER_EMAILS na Vercel e não pode ser alterado pelo portal.");
+  }
+  return member;
+}
+
+app.get("/api/v1/team", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const { store, auth } = await getServices();
+  const members = await store.listMembers(principal.tenantId);
+  return {
+    canCreateAccounts: auth.admin !== undefined,
+    members: members.map((m) => ({
+      email: m.email, role: m.role, createdAt: m.createdAt,
+      you: m.email === principal.user.email, protected: isConfiguredOwner(principal.tenantId, m.email),
+    })),
+  };
+});
+
+app.post<{ Body: { email?: unknown; role?: unknown } }>("/api/v1/team", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const email = typeof request.body?.email === "string" ? normalizeEmail(request.body.email) : "";
+  const role = request.body?.role === undefined ? "operator" : roleFrom(request.body.role);
+  if (!EMAIL_RE.test(email) || email.length > 254) return reply.code(400).send({ error: "invalid_email", message: "Informe um e-mail válido." });
+  if (!role) return reply.code(400).send({ error: "invalid_role", message: "Escolha o papel: operador ou dono." });
+  const { store, auth } = await getServices();
+  if (await store.getMember(principal.tenantId, email)) {
+    return reply.code(409).send({ error: "member_exists", message: "Esta pessoa já faz parte da equipe." });
+  }
+  const admin = adminOf(auth);
+  await limit(store, "team-add:" + principal.tenantId, 30, 3600, "Muitos cadastros em pouco tempo. Aguarde alguns minutos e tente novamente.");
+  const password = temporaryPassword();
+  const created = await admin.createUser(email, password);
+  const userId = created?.id ?? await admin.findUserId(email);
+  await store.addMember(principal.tenantId, email, role, userId);
+  request.log.info({ tenantId: principal.tenantId, role, account: created ? "created" : "existing" }, "team member added");
+  // An account that already existed keeps its password: the person signs in as before.
+  return reply.code(201).send({
+    member: { email, role, you: false, protected: false },
+    account: created ? "created" : "existing",
+    ...(created ? { temporaryPassword: password } : {}),
+  });
+});
+
+app.patch<{ Params: { email: string }; Body: { role?: unknown } }>("/api/v1/team/:email", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const role = roleFrom(request.body?.role);
+  if (!role) return reply.code(400).send({ error: "invalid_role", message: "Escolha o papel: operador ou dono." });
+  const { store } = await getServices();
+  const member = await teamMember(store, principal, request.params.email, "change");
+  await store.setMemberRole(principal.tenantId, member.email, role);
+  return { member: { email: member.email, role, you: false, protected: false } };
+});
+
+app.delete<{ Params: { email: string } }>("/api/v1/team/:email", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const { store } = await getServices();
+  const member = await teamMember(store, principal, request.params.email, "remove");
+  await store.removeMember(principal.tenantId, member.email);
+  request.log.info({ tenantId: principal.tenantId }, "team member removed");
+  return { status: "removed", email: member.email };
+});
+
+app.post<{ Params: { email: string } }>("/api/v1/team/:email/reset-password", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const { store, auth } = await getServices();
+  const member = await teamMember(store, principal, request.params.email, "reset");
+  // The same account may give access to other operations: only reset it when the caller owns all of them.
+  const elsewhere = (await store.listMemberships(member.email))
+    .filter((m) => !principal.memberships.some((p) => p.tenantId === m.tenantId && p.role === "owner"));
+  if (elsewhere.length > 0) {
+    return reply.code(409).send({ error: "member_shared", message: "Esta conta também dá acesso a outra operação. A própria pessoa precisa trocar a senha em Minha conta." });
+  }
+  const admin = adminOf(auth);
+  await limit(store, "team-reset:" + principal.tenantId, 30, 3600, "Muitas senhas geradas em pouco tempo. Aguarde alguns minutos e tente novamente.");
+  const userId = member.userId ?? await admin.findUserId(member.email);
+  if (!userId) {
+    return reply.code(404).send({ error: "account_not_found", message: "Esta pessoa ainda não tem conta de login. Remova e adicione de novo para criar a conta." });
+  }
+  const password = temporaryPassword();
+  await admin.setPassword(userId, password, true);
+  if (!member.userId) await store.linkUserId(member.email, userId);
+  return { email: member.email, temporaryPassword: password };
 });
 
 // ---------------------------------------------------------------------------
@@ -599,7 +761,7 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
     return (await findEstimate(store, principal, request.params.id)).result;
   });
 }
-registerEstimateFlow("/api/v1", operator);
+registerEstimateFlow("/api/v1", operator as Resolver);
 registerEstimateFlow("/api/public/v1", customer);
 
 // History and audit (operators)
