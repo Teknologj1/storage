@@ -24,7 +24,7 @@ await app.register(cors, { origin: (origin, callback) => {
 } });
 await app.register(multipart, { limits: { files: 1, fileSize: MAX_UPLOAD_BYTES, fields: 0 } });
 
-const databaseUrl = process.env.DATABASE_URL ?? (process.env.VERCEL ? "" : "postgres://espaco:local_dev_only@127.0.0.1:5434/espaco_certo");
+const databaseUrl = process.env.DATABASE_URL ?? process.env.POSTGRES_URL ?? (process.env.VERCEL ? "" : "postgres://espaco:local_dev_only@127.0.0.1:5434/espaco_certo");
 if (!databaseUrl) throw new Error("DATABASE_URL is required in the Vercel environment");
 const store = new PostgresStore(databaseUrl);
 const supabaseUrl = process.env.SUPABASE_URL;
