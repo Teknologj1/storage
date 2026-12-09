@@ -8,6 +8,8 @@ export const ENV = {
   databaseCaCert: ["DATABASE_CA_CERT"],
   supabaseUrl: ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"],
   supabaseKey: ["SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY"],
+  // Optional: Supabase Auth calls prefer the public key; without it they use the server key.
+  supabasePublicKey: ["SUPABASE_PUBLISHABLE_KEY", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"],
   supabaseBucket: ["SUPABASE_STORAGE_BUCKET"],
   visionProvider: ["VISION_PROVIDER"],
   openaiKey: ["OPENAI_API_KEY"],
@@ -15,6 +17,9 @@ export const ENV = {
   cronSecret: ["CRON_SECRET"],
   uploadDir: ["UPLOAD_DIR"],
   allowedOrigins: ["ALLOWED_ORIGINS"],
+  ownerEmails: ["OWNER_EMAILS"],
+  localAuthPassword: ["LOCAL_AUTH_PASSWORD"],
+  dailyEstimateLimit: ["DAILY_ESTIMATE_LIMIT"],
 } as const;
 
 export function readEnv(names: readonly string[]): string | undefined {
@@ -32,9 +37,15 @@ export function configPresence(): Record<string, boolean | string> {
     supabaseUrl: Boolean(readEnv(ENV.supabaseUrl)),
     supabaseKey: Boolean(readEnv(ENV.supabaseKey)),
     cronSecret: Boolean(readEnv(ENV.cronSecret)),
+    ownerEmails: Boolean(readEnv(ENV.ownerEmails)),
     visionProvider: readEnv(ENV.visionProvider) ?? "demo",
     openaiKey: Boolean(readEnv(ENV.openaiKey)),
   };
+}
+
+/** E-mails that own the default operation (OWNER_EMAILS, separated by commas). */
+export function ownerEmails(): string[] {
+  return [...new Set((readEnv(ENV.ownerEmails) ?? "").split(/[,;\s]+/).map((email) => email.trim().toLowerCase()).filter((email) => email.includes("@")))];
 }
 
 /** A configuration or dependency problem that keeps the API from serving data. Messages are safe to show to the operator. */

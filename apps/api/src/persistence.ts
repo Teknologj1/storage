@@ -4,7 +4,16 @@ import type { EstimateResult, StorageBox, VisionAnalysis } from "@espaco/estimat
 
 export interface ImageAssetRecord {
   assetId: string; tenantId: string; sha256: string; mimeType: string; byteSize: number; storagePath: string;
+  /** Set when a customer uploaded the image through the public page. */
+  customerSessionId?: string | null;
 }
+export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator" }
+export interface EstimateRecord { tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult }
+const ASSET_COLUMNS = "id,tenant_id,sha256,mime_type,byte_size,storage_path,customer_session_id";
+const toAsset = (row: Record<string, any>): ImageAssetRecord => ({
+  assetId: row.id, tenantId: row.tenant_id, sha256: String(row.sha256).trim(), mimeType: row.mime_type,
+  byteSize: Number(row.byte_size), storagePath: row.storage_path, customerSessionId: row.customer_session_id ?? null,
+});
 // Arbitrary constant key that serializes concurrent schema setup across cold starts.
 const SCHEMA_LOCK_KEY = 4_100_2026;
 
@@ -36,11 +45,51 @@ export class PostgresStore implements AuditRepository {
   }
   async ping(): Promise<void> { await this.pool.query("SELECT 1"); }
   async close(): Promise<void> { await this.pool.end(); }
-  async ensureTenant(tenantId: string): Promise<void> {
-    await this.pool.query("INSERT INTO tenants(id) VALUES($1) ON CONFLICT(id) DO NOTHING", [tenantId]);
+  async ensureTenant(tenantId: string, name: string): Promise<void> {
+    await this.pool.query("INSERT INTO tenants(id,name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET name=COALESCE(tenants.name, EXCLUDED.name)", [tenantId, name]);
   }
+  async getTenant(tenantId: string): Promise<{ id: string; name: string } | undefined> {
+    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name FROM tenants WHERE id=$1", [tenantId]);
+    return r.rows[0] ? { id: r.rows[0].id, name: r.rows[0].name } : undefined;
+  }
+  async ensureMember(tenantId: string, email: string, role: Membership["role"]): Promise<void> {
+    await this.pool.query("INSERT INTO tenant_members(tenant_id,email,role) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [tenantId, email, role]);
+  }
+  async listMemberships(email: string): Promise<Membership[]> {
+    const r = await this.pool.query(
+      "SELECT m.tenant_id, COALESCE(t.name, t.id) AS name, m.role FROM tenant_members m JOIN tenants t ON t.id=m.tenant_id WHERE m.email=$1 ORDER BY m.created_at, m.tenant_id",
+      [email],
+    );
+    return r.rows.map((row) => ({ tenantId: row.tenant_id, tenantName: row.name, role: row.role }));
+  }
+
+  // Customer sessions (public estimate page). Only the SHA-256 of the cookie token is stored.
+  async createCustomerSession(input: { id: string; tenantId: string; tokenHash: string; expiresAt: Date }): Promise<void> {
+    await this.pool.query("INSERT INTO customer_sessions(id,tenant_id,token_hash,expires_at) VALUES($1,$2,$3,$4)", [input.id, input.tenantId, input.tokenHash, input.expiresAt]);
+  }
+  async getCustomerSession(tokenHash: string): Promise<{ sessionId: string; tenantId: string; expiresAt: string } | undefined> {
+    const r = await this.pool.query("SELECT id, tenant_id, expires_at FROM customer_sessions WHERE token_hash=$1 AND expires_at > now()", [tokenHash]);
+    const row = r.rows[0];
+    return row ? { sessionId: row.id, tenantId: row.tenant_id, expiresAt: new Date(row.expires_at).toISOString() } : undefined;
+  }
+
+  /** Counts one hit in the current fixed window and returns the total for that window. */
+  async hit(bucket: string, windowSeconds: number): Promise<number> {
+    const r = await this.pool.query(
+      `INSERT INTO rate_limits(bucket,window_start,hits) VALUES($1, to_timestamp(floor(extract(epoch FROM now()) / $2) * $2), 1)
+       ON CONFLICT (bucket, window_start) DO UPDATE SET hits = rate_limits.hits + 1 RETURNING hits`,
+      [bucket, windowSeconds],
+    );
+    return Number(r.rows[0].hits);
+  }
+  /** Removes expired customer sessions and old rate-limit windows. */
+  async pruneAccessRecords(): Promise<{ sessions: number; rateLimits: number }> {
+    const sessions = await this.pool.query("DELETE FROM customer_sessions WHERE expires_at < now() - interval '1 day'");
+    const limits = await this.pool.query("DELETE FROM rate_limits WHERE window_start < now() - interval '2 days'");
+    return { sessions: sessions.rowCount ?? 0, rateLimits: limits.rowCount ?? 0 };
+  }
+
   async getBoxes(tenantId: string): Promise<StorageBox[]> {
-    await this.ensureTenant(tenantId);
     const result = await this.pool.query("SELECT box FROM storage_boxes WHERE tenant_id=$1 ORDER BY box_id", [tenantId]);
     return result.rows.map((row) => row.box as StorageBox);
   }
@@ -48,7 +97,6 @@ export class PostgresStore implements AuditRepository {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("INSERT INTO tenants(id) VALUES($1) ON CONFLICT(id) DO NOTHING", [tenantId]);
       await client.query("DELETE FROM storage_boxes WHERE tenant_id=$1", [tenantId]);
       for (const box of boxes) await client.query(
         "INSERT INTO storage_boxes(tenant_id,box_id,box) VALUES($1,$2,$3::jsonb)",
@@ -61,30 +109,24 @@ export class PostgresStore implements AuditRepository {
     } finally { client.release(); }
   }
   async addAsset(asset: ImageAssetRecord): Promise<void> {
-    await this.ensureTenant(asset.tenantId);
     await this.pool.query(
-      "INSERT INTO image_assets(id,tenant_id,sha256,mime_type,byte_size,storage_path) VALUES($1,$2,$3,$4,$5,$6)",
-      [asset.assetId, asset.tenantId, asset.sha256, asset.mimeType, asset.byteSize, asset.storagePath],
+      "INSERT INTO image_assets(id,tenant_id,sha256,mime_type,byte_size,storage_path,customer_session_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+      [asset.assetId, asset.tenantId, asset.sha256, asset.mimeType, asset.byteSize, asset.storagePath, asset.customerSessionId ?? null],
     );
   }
   async getAsset(tenantId: string, assetId: string): Promise<ImageAssetRecord | undefined> {
-    const result = await this.pool.query(
-      "SELECT id,tenant_id,sha256,mime_type,byte_size,storage_path FROM image_assets WHERE tenant_id=$1 AND id=$2",
-      [tenantId, assetId],
-    );
-    const row = result.rows[0];
-    return row ? { assetId: row.id, tenantId: row.tenant_id, sha256: row.sha256.trim(), mimeType: row.mime_type, byteSize: Number(row.byte_size), storagePath: row.storage_path } : undefined;
+    const result = await this.pool.query(`SELECT ${ASSET_COLUMNS} FROM image_assets WHERE tenant_id=$1 AND id=$2`, [tenantId, assetId]);
+    return result.rows[0] ? toAsset(result.rows[0]) : undefined;
   }
   async listExpiredAssets(): Promise<ImageAssetRecord[]> {
-    const r = await this.pool.query("SELECT id,tenant_id,sha256,mime_type,byte_size,storage_path FROM image_assets WHERE expires_at <= now() LIMIT 500");
-    return r.rows.map((row) => ({ assetId: row.id, tenantId: row.tenant_id, sha256: row.sha256.trim(), mimeType: row.mime_type, byteSize: Number(row.byte_size), storagePath: row.storage_path }));
+    const r = await this.pool.query(`SELECT ${ASSET_COLUMNS} FROM image_assets WHERE expires_at <= now() LIMIT 500`);
+    return r.rows.map(toAsset);
   }
   async deleteAsset(assetId: string): Promise<void> { await this.pool.query("DELETE FROM image_assets WHERE id=$1", [assetId]); }
-  async createEstimate(input: { estimateId: string; tenantId: string; analysis: VisionAnalysis; result: EstimateResult }): Promise<void> {
-    await this.ensureTenant(input.tenantId);
+  async createEstimate(input: { estimateId: string; tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult }): Promise<void> {
     await this.pool.query(
-      "INSERT INTO estimates(id,tenant_id,status,analysis,result) VALUES($1,$2,$3,$4::jsonb,$5::jsonb)",
-      [input.estimateId, input.tenantId, input.result.status, JSON.stringify(input.analysis), JSON.stringify(input.result)],
+      "INSERT INTO estimates(id,tenant_id,customer_session_id,status,analysis,result) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)",
+      [input.estimateId, input.tenantId, input.customerSessionId, input.result.status, JSON.stringify(input.analysis), JSON.stringify(input.result)],
     );
   }
   async updateEstimate(estimateId: string, analysis: VisionAnalysis, result: EstimateResult): Promise<void> {
@@ -93,10 +135,15 @@ export class PostgresStore implements AuditRepository {
       [estimateId, result.status, JSON.stringify(analysis), JSON.stringify(result)],
     );
   }
-  async getEstimate(estimateId: string): Promise<{ tenantId: string; analysis: VisionAnalysis; result: EstimateResult } | undefined> {
-    const r = await this.pool.query("SELECT tenant_id,analysis,result FROM estimates WHERE id=$1", [estimateId]);
+  /** Only returns the estimate when it belongs to the tenant. */
+  async getEstimate(tenantId: string, estimateId: string): Promise<EstimateRecord | undefined> {
+    const r = await this.pool.query("SELECT tenant_id,customer_session_id,analysis,result FROM estimates WHERE id=$1 AND tenant_id=$2", [estimateId, tenantId]);
     const row = r.rows[0];
-    return row ? { tenantId: row.tenant_id, analysis: row.analysis as VisionAnalysis, result: row.result as EstimateResult } : undefined;
+    return row ? { tenantId: row.tenant_id, customerSessionId: row.customer_session_id ?? null, analysis: row.analysis as VisionAnalysis, result: row.result as EstimateResult } : undefined;
+  }
+  async countEstimatesSince(tenantId: string, hours: number): Promise<number> {
+    const r = await this.pool.query("SELECT count(*)::int AS n FROM estimates WHERE tenant_id=$1 AND created_at > now() - make_interval(hours => $2)", [tenantId, hours]);
+    return Number(r.rows[0].n);
   }
   async listEstimates(tenantId: string): Promise<EstimateResult[]> {
     const r = await this.pool.query("SELECT result FROM estimates WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200", [tenantId]);
@@ -108,10 +155,10 @@ export class PostgresStore implements AuditRepository {
       [event.eventId, event.estimateId, event.tenantId, event.type, event.occurredAt, event.actor, JSON.stringify(event.payload)],
     );
   }
-  async listByEstimate(estimateId: string): Promise<AuditEvent[]> {
+  async listByEstimate(estimateId: string, tenantId?: string): Promise<AuditEvent[]> {
     const r = await this.pool.query(
-      "SELECT event_id,estimate_id,tenant_id,event_type,occurred_at,actor,payload FROM audit_events WHERE estimate_id=$1 ORDER BY occurred_at,event_id",
-      [estimateId],
+      "SELECT event_id,estimate_id,tenant_id,event_type,occurred_at,actor,payload FROM audit_events WHERE estimate_id=$1 AND ($2::text IS NULL OR tenant_id=$2) ORDER BY occurred_at,event_id",
+      [estimateId, tenantId ?? null],
     );
     return r.rows.map((row) => ({
       eventId: row.event_id, estimateId: row.estimate_id, tenantId: row.tenant_id,

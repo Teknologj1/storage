@@ -68,8 +68,26 @@ test("errors are answered in Portuguese, including framework errors", async () =
   const badJson = await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: { "content-type": "application/json" }, payload: "{" });
   assert.equal(badJson.statusCode, 400);
   assert.equal(badJson.json().message, "Requisição inválida. Confira os dados enviados.");
-  const badTenant = await app.inject({ method: "POST", url: "/api/v1/uploads" });
-  assert.equal(badTenant.json().message, "Identificação da operação (tenantId) ausente ou inválida.");
-  const badId = await app.inject({ method: "GET", url: "/api/v1/estimates/abc" });
-  assert.equal(badId.json().message, "Estimativa não encontrada.");
+  const signedOut = await app.inject({ method: "POST", url: "/api/v1/uploads" });
+  assert.equal(signedOut.statusCode, 401);
+  assert.equal(signedOut.json().message, "Entre com seu e-mail e senha para continuar.");
+  const noCustomerSession = await app.inject({ method: "GET", url: "/api/public/v1/estimates/abc" });
+  assert.equal(noCustomerSession.statusCode, 401);
+  assert.equal(noCustomerSession.json().message, "Sessão de atendimento não encontrada. Recarregue a página para começar de novo.");
+  const badLogin = await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { email: "x" } });
+  assert.equal(badLogin.statusCode, 400);
+  assert.equal(badLogin.json().message, "Informe e-mail e senha.");
+});
+
+test("operator data and customer flows need a session; health and metadata stay public", async () => {
+  for (const url of ["/api/v1/boxes", "/api/v1/estimates", "/api/v1/auth/session", "/api/v1/estimates/00000000-0000-0000-0000-000000000000/audit"]) {
+    assert.equal((await app.inject({ method: "GET", url })).statusCode, 401, url);
+  }
+  for (const [method, url] of [["POST", "/api/public/v1/uploads"], ["POST", "/api/public/v1/estimates"], ["PUT", "/api/public/v1/estimates/x/review"]] as const) {
+    assert.equal((await app.inject({ method, url, payload: {} })).statusCode, 401, url);
+  }
+  assert.equal((await app.inject({ method: "GET", url: "/api/public/v1/meta" })).statusCode, 200);
+  const logout = await app.inject({ method: "POST", url: "/api/v1/auth/logout" });
+  assert.equal(logout.statusCode, 200);
+  assert.ok(([] as string[]).concat(logout.headers["set-cookie"] ?? []).every((cookie) => cookie.includes("Max-Age=0")));
 });

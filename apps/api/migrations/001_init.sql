@@ -21,3 +21,37 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 CREATE INDEX IF NOT EXISTS audit_events_estimate_time_idx ON audit_events(estimate_id, occurred_at);
 CREATE INDEX IF NOT EXISTS image_assets_expires_idx ON image_assets(expires_at);
+CREATE TABLE IF NOT EXISTS tenant_members (
+  tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, email text NOT NULL,
+  role text NOT NULL CHECK (role IN ('owner', 'operator')), created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, email)
+);
+CREATE INDEX IF NOT EXISTS tenant_members_email_idx ON tenant_members(email);
+CREATE TABLE IF NOT EXISTS customer_sessions (
+  id uuid PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  token_hash char(64) NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  bucket text NOT NULL, window_start timestamptz NOT NULL, hits integer NOT NULL,
+  PRIMARY KEY (bucket, window_start)
+);
+DO $$
+DECLARE t text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'name' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN name text;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('image_assets') AND attname = 'customer_session_id' AND NOT attisdropped) THEN
+    ALTER TABLE image_assets ADD COLUMN customer_session_id uuid;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('estimates') AND attname = 'customer_session_id' AND NOT attisdropped) THEN
+    ALTER TABLE estimates ADD COLUMN customer_session_id uuid;
+  END IF;
+  -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
+  -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
+  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events'] LOOP
+    IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(t)) THEN
+      EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    END IF;
+  END LOOP;
+END $$;
