@@ -1,0 +1,168 @@
+# Boxly — plano de desenvolvimento e visão da aplicação
+
+**Nome de trabalho:** Boxly  
+**Frase de posicionamento:** “O box ideal começa com uma foto.”  
+**Última atualização:** 9 de dezembro de 2026
+
+## 1. Objetivo do produto
+
+Boxly ajuda operações de self-storage a orientar clientes ao box adequado. O cliente envia fotos (ou um vídeo curto), a visão computacional sugere itens e dimensões, o cliente revisa o inventário, e o motor compara o volume e a área estimados ao catálogo de boxes.
+
+O produto está sendo construído como aplicação independente. Conexões com sites, CRMs, sistemas de locação ou ferramentas de terceiros ficam para uma fase posterior, depois de validar o fluxo principal.
+
+## 2. Usuários e fluxo principal
+
+### Cliente
+
+1. Inicia uma estimativa e aceita o processamento da mídia.
+2. Envia fotos ou um vídeo pelo celular.
+3. Recebe uma lista preliminar de objetos, quantidades e dimensões.
+4. Corrige o que a análise visual não identificou bem.
+5. Consulta o volume, a área de piso estimada, a confiança e a sugestão de box.
+
+### Operador do self-storage
+
+1. Configura os boxes com medidas internas, dimensões da porta e disponibilidade.
+2. Consulta estimativas e histórico.
+3. Usa o resultado como apoio ao atendimento e à locação.
+
+O catálogo e as estimativas são isolados por tenant no modelo de dados, mas a autenticação e a autorização que garantem esse isolamento ainda precisam ser implementadas antes de receber dados reais.
+
+## 3. Estado atual
+
+Já existem:
+
+- Portal responsivo com visão geral, catálogo de boxes, nova estimativa e histórico.
+- API REST Fastify para upload de imagens, catálogo, estimativas, revisão e auditoria.
+- Persistência PostgreSQL e adaptação para Supabase Storage privado.
+- Vídeos de até 60 segundos processados no navegador, com amostragem de até oito quadros JPEG. O backend recebe os quadros como imagens; não armazena o vídeo original.
+- Provedor de visão demonstrativo como padrão e adaptador OpenAI opcional.
+- Cálculo determinístico de volume e área com versão do algoritmo.
+- Revisão humana antes de apresentar a recomendação final.
+- Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
+- Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
+
+A implantação da API está em ajuste: os logs recentes indicaram que dependências já carregavam e a inicialização parava ao procurar a migration SQL. O caminho da migration e sua inclusão no pacote foram corrigidos no commit `ddd18b3`; a conclusão do deploy e a resposta de saúde ainda precisam ser verificadas na Vercel.
+
+## 4. Arquitetura e tecnologias
+
+| Módulo | Responsabilidade |
+| --- | --- |
+| `apps/portal` | Interface web Vite para operador e cliente |
+| `apps/api` | API Fastify, uploads, persistência, coordenação da estimativa e auditoria |
+| `packages/vision-provider` | Contrato intercambiável entre visão demo e provedores de IA |
+| `packages/estimation` | Cálculo de volume/área, seleção de box e versão do algoritmo |
+| `packages/audit` | Tipos dos eventos de auditoria |
+| Supabase Postgres | Tenants, catálogo, estimativas, referências a imagens e eventos |
+| Supabase Storage | Bucket privado para imagens temporárias em produção |
+| Vercel Services | Serviço `portal` e serviço `api`, roteados pelo mesmo domínio |
+
+A API fica pública sob `/api/*`; o portal recebe as demais rotas. O portal chama a API pelo navegador no mesmo domínio. Hoje não há chamadas de servidor para servidor entre os dois serviços, portanto não há binding Vercel entre eles.
+
+## 5. Recursos e limites atuais
+
+- Fotos aceitas: JPEG, PNG e WebP.
+- A API aceita de duas a oito referências de imagem por estimativa.
+- Limite por imagem na Vercel: 4 MB.
+- Vídeo de entrada: até 60 segundos; o navegador extrai até oito quadros para análise.
+- Retenção pretendida da mídia: 24 horas; a limpeza na Vercel depende do cron configurado e da variável `CRON_SECRET`.
+- A recomendação usa o catálogo configurado, incluindo dimensões de porta e disponibilidade.
+- A confiança depende da qualidade e variedade das imagens e da existência de escala. Uma imagem comum não mede profundidade e dimensões absolutas com precisão garantida.
+- O modo demo não produz medição real. O adaptador de IA precisa ser ativado e avaliado com dados de referência antes de uso comercial.
+
+## 6. API disponível
+
+Prefixo público: `/api`.
+
+- `GET /healthz`: saúde da API.
+- `GET /v1/meta`: capacidades e limites publicados.
+- `POST /v1/uploads?tenantId=...`: upload temporário de imagem.
+- `GET /v1/boxes?tenantId=...` e `PUT /v1/boxes`: catálogo.
+- `GET /v1/estimates?tenantId=...` e `POST /v1/estimates`: histórico e estimativa.
+- `PUT /v1/estimates/{id}/review`: corrigir itens e calcular recomendação.
+- `GET /v1/estimates/{id}`: consultar resultado.
+- `GET /v1/estimates/{id}/audit`: consultar eventos de auditoria.
+- `GET /internal/cleanup`: limpeza autenticada pelo cron.
+
+O contrato detalhado está em [openapi.yaml](openapi.yaml).
+
+## 7. Configuração e operação
+
+As variáveis abaixo são nomes de configuração. Os valores secretos devem permanecer apenas na Vercel ou no ambiente local protegido; não devem ser registrados neste documento nem no Git:
+
+- `DATABASE_URL`: conexão TLS ao PostgreSQL, preferencialmente transaction pooler Supabase.
+- `SUPABASE_URL`, `SUPABASE_SECRET_KEY`: acesso server-side ao projeto e ao bucket privado.
+- `SUPABASE_STORAGE_BUCKET`: nome do bucket.
+- `VISION_PROVIDER`: `demo` ou `openai`.
+- `OPENAI_API_KEY`, `OPENAI_VISION_MODEL`: necessários quando o provedor OpenAI estiver ativo.
+- `ALLOWED_ORIGINS`: origens de navegador aceitas.
+- `CRON_SECRET`: autenticação do endpoint de limpeza.
+- `UPLOAD_DIR`: diretório de mídia no ambiente local.
+
+O esquema PostgreSQL está em `apps/api/migrations/001_init.sql`. Instruções de deploy, bucket e conexão estão em [deployment-vercel-supabase.md](deployment-vercel-supabase.md).
+
+## 8. Plano de desenvolvimento
+
+### Fase 0 — concluir a implantação
+
+- Confirmar build e runtime dos dois serviços na Vercel.
+- Validar `/api/healthz`, `/api/v1/meta` e conexão com Supabase.
+- Executar o fluxo de upload e revisão no domínio de produção com conteúdo de demonstração.
+- Confirmar que a migration SQL está incluída e que o cron está autenticado.
+
+**Pronto quando:** a API responde sem erro, inicializa banco e storage, e o portal consegue consultar os endpoints básicos.
+
+### Fase 1 — tornar seguro o piloto com clientes
+
+- Implementar login para operadores e sessão para clientes.
+- Derivar o tenant da identidade autenticada; parar de aceitar tenant como autorização implícita no request.
+- Aplicar autorização tenant-scoped em catálogo, imagens, estimativas e auditoria.
+- Adicionar rate limiting, limites de uso e proteção contra abuso de upload.
+- Definir consentimento, retenção e exclusão para fotos e quadros de vídeo.
+- Revisar CORS, segredos, logs e política de privacidade.
+
+**Pronto quando:** um tenant não consegue consultar ou alterar registros de outro; segredos não chegam ao navegador; o ciclo de mídia e consentimento está documentado e verificável.
+
+### Fase 2 — validar qualidade da estimativa
+
+- Criar conjunto autorizado de fotos e inventários medidos.
+- Definir protocolo de captura com múltiplas vistas e referência de escala.
+- Avaliar objetos unitários, caixas, móveis desmontados, empilhamento e objetos irregulares.
+- Medir erro de volume/área, taxa de correção humana, confiança e escolha de box.
+- Ajustar prompts e modelo por métricas, mantendo trilha de versões.
+- Melhorar revisão do inventário para vídeo e baixa confiança.
+
+**Pronto quando:** métricas de erro e limites de uso estão documentados, e estimativas incertas são encaminhadas para revisão sem prometer precisão instrumental.
+
+### Fase 3 — validar o fluxo comercial
+
+- Melhorar catálogo por unidade: dimensões, restrições, disponibilidade e regras operacionais.
+- Adicionar relatório de conversão do fluxo até contato/reserva, sem registrar dados desnecessários.
+- Testar com uma operação piloto e acompanhar erros, abandono e tempo de atendimento.
+- Definir níveis de serviço, suporte e custo por análise.
+
+**Pronto quando:** a operação consegue manter catálogo e medir se a recomendação reduz tempo de atendimento e ajuda a escolher o box.
+
+### Fase 4 — preparar integrações externas
+
+- Publicar documentação de API, autenticação, chaves por cliente e versionamento.
+- Criar widget incorporável e exemplos de integração para sites.
+- Planejar webhooks e conectores de disponibilidade/reserva após existir sistema-alvo definido.
+- Separar limites, logs e configurações por empresa.
+
+**Pronto quando:** uma empresa integra o fluxo sem compartilhar credenciais de operador e consegue testar em sandbox.
+
+## 9. Decisões e itens fora do escopo atual
+
+- O modelo permanece independente; não há conexão ativa com sistemas de terceiros.
+- O portal/API ainda não devem ser usados com dados reais até autenticação e autorização por tenant estarem prontas.
+- A IA fornece estimativas visuais, não medições certificadas.
+- O vídeo é convertido em quadros no cliente; análise direta de vídeo no backend não está no escopo atual.
+- A escolha final do provedor visual, modelo e preço por análise depende de avaliação de qualidade, custo e privacidade.
+
+## Referências internas
+
+- [README do projeto](../README.md)
+- [Arquitetura](architecture.md)
+- [Deploy Vercel e Supabase](deployment-vercel-supabase.md)
+- [Contrato OpenAPI](openapi.yaml)
