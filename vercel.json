@@ -8,7 +8,7 @@
       "buildCommand": "cd ../.. && npx --yes esbuild@0.25.12 apps/api/src/index.ts --bundle --packages=bundle --platform=node --format=esm --target=node22 --outfile=apps/api/dist/index.mjs",
       "functions": {
         "dist/index.mjs": {
-          "includeFiles": "{apps/api/migrations/**/*.sql}"
+          "includeFiles": "migrations/**/*.sql"
         }
       },
       "installCommand": "cd ../.. && npx --yes pnpm@10.0.0 install --filter @espaco/api... --frozen-lockfile"
