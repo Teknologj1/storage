@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @espaco/api --filter @espaco/portal dev",
     "build": "pnpm --filter @espaco/portal build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "test": "tsx --test apps/api/test/*.test.ts packages/estimation/test/*.test.ts"
   },
   "devDependencies": {
     "typescript": "^5.8.3",

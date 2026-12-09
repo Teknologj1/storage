@@ -42,7 +42,15 @@ Já existem:
 - Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
 
-A implantação da API está em ajuste: os logs recentes indicaram que dependências já carregavam e a inicialização parava ao procurar a migration SQL. O caminho da migration e sua inclusão no pacote foram corrigidos no commit `ddd18b3`; a conclusão do deploy e a resposta de saúde ainda precisam ser verificadas na Vercel.
+A implantação da API foi revisada em 9 de dezembro de 2026. Três falhas impediam a API de funcionar na Vercel:
+
+1. `vercel.json` inválido desde o commit `d06b653`: `includeFiles` em `services.api.functions` precisa ser texto, não lista. A Vercel recusava o deploy antes do build.
+2. O pacote gerado pelo esbuild quebrava ao carregar (`Dynamic require of "node:events" is not supported`) e o `await app.listen()` travava a função, porque o runtime da Vercel intercepta `listen()`.
+3. A conexão com o Supabase falharia com `sslmode=require` na URL: o node-postgres passa a exigir verificação do certificado, e o certificado do pooler não é reconhecido.
+
+Também havia um erro no portal: ele consultava `/api/meta` em vez de `/api/v1/meta` e sempre mostrava "Não foi possível conectar à API".
+
+Agora o construtor da Vercel empacota `apps/api/src/index.ts`, que exporta um handler `(req, res)`; a conexão usa TLS sem depender do `sslmode`; o esquema SQL está embutido no código; e `/api/readyz` informa o que falta configurar. O build foi validado com `vercel build` local e a função gerada foi exercitada contra PostgreSQL com TLS e uma simulação do Supabase Storage. Falta confirmar no deploy real da Vercel.
 
 ## 4. Arquitetura e tecnologias
 
@@ -74,7 +82,8 @@ A API fica pública sob `/api/*`; o portal recebe as demais rotas. O portal cham
 
 Prefixo público: `/api`.
 
-- `GET /healthz`: saúde da API.
+- `GET /healthz`: a função responde (sem acessar o banco).
+- `GET /readyz`: banco, armazenamento e configuração prontos; em caso de falha, informa o código e a correção.
 - `GET /v1/meta`: capacidades e limites publicados.
 - `POST /v1/uploads?tenantId=...`: upload temporário de imagem.
 - `GET /v1/boxes?tenantId=...` e `PUT /v1/boxes`: catálogo.
@@ -90,7 +99,8 @@ O contrato detalhado está em [openapi.yaml](openapi.yaml).
 
 As variáveis abaixo são nomes de configuração. Os valores secretos devem permanecer apenas na Vercel ou no ambiente local protegido; não devem ser registrados neste documento nem no Git:
 
-- `DATABASE_URL`: conexão TLS ao PostgreSQL, preferencialmente transaction pooler Supabase.
+- `DATABASE_URL` ou `POSTGRES_URL`: conexão TLS ao PostgreSQL, preferencialmente transaction pooler Supabase.
+- `DATABASE_CA_CERT` (opcional): certificado CA do Supabase para verificação completa do TLS.
 - `SUPABASE_URL`, `SUPABASE_SECRET_KEY`: acesso server-side ao projeto e ao bucket privado.
 - `SUPABASE_STORAGE_BUCKET`: nome do bucket.
 - `VISION_PROVIDER`: `demo` ou `openai`.
@@ -99,14 +109,14 @@ As variáveis abaixo são nomes de configuração. Os valores secretos devem per
 - `CRON_SECRET`: autenticação do endpoint de limpeza.
 - `UPLOAD_DIR`: diretório de mídia no ambiente local.
 
-O esquema PostgreSQL está em `apps/api/migrations/001_init.sql`. Instruções de deploy, bucket e conexão estão em [deployment-vercel-supabase.md](deployment-vercel-supabase.md).
+O esquema PostgreSQL é aplicado automaticamente a partir de `apps/api/src/schema.ts`; `apps/api/migrations/001_init.sql` é a cópia idêntica para o SQL Editor. Instruções de deploy, bucket e conexão estão em [deployment-vercel-supabase.md](deployment-vercel-supabase.md).
 
 ## 8. Plano de desenvolvimento
 
 ### Fase 0 — concluir a implantação
 
 - Confirmar build e runtime dos dois serviços na Vercel.
-- Validar `/api/healthz`, `/api/v1/meta` e conexão com Supabase.
+- Validar `/api/healthz`, `/api/readyz`, `/api/v1/meta` e conexão com Supabase.
 - Executar o fluxo de upload e revisão no domínio de produção com conteúdo de demonstração.
 - Confirmar que a migration SQL está incluída e que o cron está autenticado.
 

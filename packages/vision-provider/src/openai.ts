@@ -69,9 +69,11 @@ export class OpenAIVisionProvider implements VisionAnalysisProvider {
           format: { type: "json_schema", name: "storage_inventory", strict: true, schema },
         },
       }),
+      // Stay well inside the serverless function time limit.
+      signal: AbortSignal.timeout(120_000),
     });
-    const body = await response.json() as any;
     if (!response.ok) throw new Error("vision_provider_http_" + response.status);
+    const body = await response.json().catch(() => { throw new Error("vision_provider_invalid_json"); }) as any;
     const refusal = body.output?.flatMap((item: any) => item.content ?? []).find((part: any) => part.type === "refusal");
     if (refusal) throw new Error("vision_provider_refusal");
     if (body.status === "incomplete") throw new Error("vision_provider_incomplete");

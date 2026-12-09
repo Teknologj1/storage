@@ -1,24 +1,40 @@
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 import type { AuditEvent, AuditRepository } from "@espaco/audit";
 import type { EstimateResult, StorageBox, VisionAnalysis } from "@espaco/estimation";
 
 export interface ImageAssetRecord {
   assetId: string; tenantId: string; sha256: string; mimeType: string; byteSize: number; storagePath: string;
 }
+// Arbitrary constant key that serializes concurrent schema setup across cold starts.
+const SCHEMA_LOCK_KEY = 4_100_2026;
+
 export class PostgresStore implements AuditRepository {
   private readonly pool: Pool;
-  constructor(connectionString: string) {
+  constructor(config: PoolConfig, options: { serverless: boolean }) {
     this.pool = new Pool({
-      connectionString,
-      // Vercel functions should use the Supabase transaction pooler with a small pool.
-      max: process.env.VERCEL ? 1 : 10,
+      ...config,
+      // Serverless functions should use the Supabase transaction pooler with a small pool.
+      max: options.serverless ? 2 : 10,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 8_000,
-      ssl: process.env.VERCEL ? { rejectUnauthorized: false } : undefined,
     });
+    // An idle client can be dropped by the pooler; without this listener the error would crash the process.
+    this.pool.on("error", () => undefined);
   }
 
-  async init(schema: string): Promise<void> { await this.pool.query(schema); }
+  async migrate(schema: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1)", [SCHEMA_LOCK_KEY]);
+      await client.query(schema);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally { client.release(); }
+  }
+  async ping(): Promise<void> { await this.pool.query("SELECT 1"); }
   async close(): Promise<void> { await this.pool.end(); }
   async ensureTenant(tenantId: string): Promise<void> {
     await this.pool.query("INSERT INTO tenants(id) VALUES($1) ON CONFLICT(id) DO NOTHING", [tenantId]);
