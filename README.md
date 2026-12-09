@@ -12,8 +12,8 @@ Requer Node.js 22+, pnpm 10+ e Docker Desktop.
 2. Inicie o PostgreSQL local com docker compose up -d.
 3. Instale dependências com pnpm install.
 4. Rode pnpm dev.
-5. Abra http://127.0.0.1:5173 e entre com o e-mail de `OWNER_EMAILS` e a senha de `LOCAL_AUTH_PASSWORD` (valores do .env.example).
-6. A página do cliente fica em http://127.0.0.1:5173/estimar/?empresa=demo-tenant.
+5. Abra http://127.0.0.1:5173. A página inicial tem o menu **Estimar meu espaço** (cliente) e **Área da equipe**; entre com o e-mail de `OWNER_EMAILS` e a senha de `LOCAL_AUTH_PASSWORD` (valores do .env.example).
+6. A página do cliente também abre direto em http://127.0.0.1:5173/estimar/.
 
 A API fica em http://127.0.0.1:4100. O tenant demo inclui boxes de exemplo. O portal chama `/api`; no modo local, o Vite encaminha essas chamadas para a API.
 

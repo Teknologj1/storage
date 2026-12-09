@@ -32,12 +32,12 @@
 
 ## Acesso da equipe (login)
 
-Desde a versão 0.4.0 o portal pede login. Os clientes não precisam de login: eles usam o link de atendimento.
+A página inicial (`https://<seu-domínio>/`) tem um menu com duas entradas: **Estimar meu espaço**, para clientes, sem login, e **Área da equipe**, com o login. O cliente também pode abrir direto `https://<seu-domínio>/estimar/`.
 
 1. No Supabase, abra **Authentication → Users → Add user → Create new user**, informe o e-mail e uma senha e marque **Auto Confirm User**. Repita para cada pessoa da equipe.
 2. Na Vercel, cadastre `OWNER_EMAILS` com esses e-mails separados por vírgula (por exemplo `ana@empresa.com.br,joao@empresa.com.br`) e faça **Redeploy**. Na primeira requisição, a API dá a eles acesso de dono à operação `demo-tenant`, onde já estão o catálogo e o histórico atuais.
 3. Entre no portal com o e-mail e a senha. Para sair, use **Sair** no topo.
-4. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/?empresa=demo-tenant`) e envie ao cliente.
+4. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Página do cliente**.
 
 Como funciona:
 
