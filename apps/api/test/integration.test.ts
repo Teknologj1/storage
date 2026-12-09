@@ -115,6 +115,7 @@ test("a signed-in user without an operation is refused at login", { skip }, asyn
   const response = await login("sem-acesso@boxly.test");
   assert.equal(response.statusCode, 403);
   assert.equal(response.json().error, "no_tenant_access");
+  assert.match(response.json().message, /^Senha correta, mas sem-acesso@boxly\.test ainda não tem acesso/);
   assert.equal(response.headers["set-cookie"], undefined);
 });
 

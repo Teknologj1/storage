@@ -269,8 +269,10 @@ function requestedTenant(request: FastifyRequest): string | undefined {
   return undefined;
 }
 
-const noAccessMessage = (email: string) =>
-  `O usuário ${email} ainda não tem acesso a nenhuma operação. Peça ao responsável para incluir este e-mail (OWNER_EMAILS).`;
+/** Says whether OWNER_EMAILS is missing on the server or only lacks this e-mail; the login itself worked. */
+const noAccessMessage = (email: string) => ownerEmails().length === 0
+  ? `Senha correta, mas a variável OWNER_EMAILS não está configurada no servidor. Cadastre ${email} em OWNER_EMAILS na Vercel e faça Redeploy.`
+  : `Senha correta, mas ${email} ainda não tem acesso a nenhuma operação. Inclua este e-mail em OWNER_EMAILS na Vercel e faça Redeploy.`;
 
 export const operator: Resolver = async (request, reply) => {
   const cookies = parseCookies(request.headers.cookie);

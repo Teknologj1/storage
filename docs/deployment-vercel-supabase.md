@@ -78,7 +78,7 @@ No login:
 | --- | --- |
 | E-mail ou senha incorretos | Confira o usuário em Authentication → Users; se preciso, defina uma nova senha lá. |
 | `email_not_confirmed` | Confirme o usuário no Supabase ou recrie-o com **Auto Confirm User**. |
-| `no_tenant_access` | O login funcionou, mas o e-mail não está em `OWNER_EMAILS` (ou em `tenant_members`). Inclua-o e faça Redeploy. |
+| `no_tenant_access` ("Senha correta, mas...") | O login funcionou, mas o e-mail não está em `OWNER_EMAILS` (ou em `tenant_members`), ou a variável não existe no projeto. Cadastre-a sem aspas, marque Production e faça Redeploy. Em `/api/readyz`, `config.ownerEmails` deve aparecer `true`. |
 
 ## Limites e segurança antes de produção
 
