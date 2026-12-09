@@ -10,7 +10,7 @@
         "src/index.ts": {
           "includeFiles": [
             "src/index.mjs",
-            "migrations/**/*.sql"
+            "apps/api/migrations/**/*.sql"
           ]
         }
       },
