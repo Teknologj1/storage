@@ -1,4 +1,4 @@
-import { boxFloorAreaM2, boxVolumeM3, formatNumber, statusLabel } from "@espaco/estimation";
+import { boxFloorAreaM2, boxVolumeM3, categoryLabel, formatNumber, itemVolumeM3, statusLabel } from "@espaco/estimation";
 const API = "/api";
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
@@ -33,15 +33,17 @@ function handleFailure(error: unknown, fallback: string): void {
 function go(view: string): void {
   // Someone who signed in with a temporary password only sees Minha conta until they choose their own.
   if (document.body.classList.contains("must-change")) view = "account";
-  if (view === "team" && !document.body.classList.contains("is-owner")) view = "home";
+  if ((view === "team" || view === "operation") && !document.body.classList.contains("is-owner")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
-  const names: Record<string, string> = { home: "Visão geral", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", team: "Equipe", account: "Minha conta" };
+  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", account: "Minha conta" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
   if (view === "history") renderHistory();
   if (view === "team") void loadTeam();
+  if (view === "quotes") void loadQuotes();
+  if (view === "operation") void loadOperation();
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
 document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => go(el.dataset.view!)));
@@ -129,6 +131,13 @@ function showLogin(message?: string): void {
   // A temporary password shown in Equipe must not stay on screen for the next person.
   $("#teamResult").hidden = true;
   ($("#teamMessage") as HTMLTextAreaElement).value = "";
+  // Nor the customers' contacts from Cotações.
+  quotes = [];
+  tenantInfo = undefined;
+  $("#quoteDetail").hidden = true;
+  $("#quoteDetail").replaceChildren();
+  $("#quoteRows").innerHTML = "";
+  showNewQuotes(0);
   const error = $("#loginError");
   error.hidden = !message;
   error.textContent = message ?? "";
@@ -193,13 +202,14 @@ for (const id of ["#copyLink", "#copyLink2"]) $(id).addEventListener("click", as
   setTimeout(() => { $(id).textContent = "Copiar link"; }, 2000);
 });
 
+const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic (Claude)" };
 function showConnectionStatus(mode?: string, problem?: string): void {
   const banner = $("#connectionStatus");
   banner.className = "callout " + (mode ? "ready" : "error");
   banner.replaceChildren();
   const message = document.createElement("span");
   message.textContent = mode
-    ? "API conectada · análise " + (mode === "openai" ? "com IA habilitada" : "demonstrativa")
+    ? "API conectada · análise " + (PROVIDER_NAMES[mode] ? "com IA (" + PROVIDER_NAMES[mode] + ")" : "demonstrativa")
     : "Não foi possível conectar à API. " + (problem ?? "Verifique as variáveis de ambiente do serviço e os logs da Vercel. Para ver os nomes esperados, consulte o guia de implantação.");
   banner.append(message);
   if (!mode) {
@@ -229,9 +239,12 @@ async function loadData(): Promise<void> {
     estimates = loadedEstimates;
     renderBoxes(); renderHome();
     showConnectionStatus(meta.providerMode);
-    $("#modeNote").textContent = meta.providerMode === "openai"
-      ? "Modo atual: as fotos são analisadas por IA (OpenAI). O resultado é uma estimativa visual e deve ser revisado com o cliente."
+    const provider = PROVIDER_NAMES[meta.providerMode];
+    $("#modeNote").textContent = provider
+      ? "Modo atual: as fotos são analisadas por IA (" + provider + "). O resultado é uma estimativa visual e deve ser revisado com o cliente."
       : "Modo atual: o fluxo aceita fotos, mas o adaptador de visão ainda devolve inventário demonstrativo. Nenhuma foto é enviada para um sistema externo.";
+    void loadQuotes();
+    void loadTenantInfo();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
     showConnectionStatus(undefined, await diagnose(error));
@@ -375,6 +388,175 @@ $("#copyTeamMessage").addEventListener("click", async () => {
 $("#closeTeamResult").addEventListener("click", () => {
   $("#teamResult").hidden = true;
   ($("#teamMessage") as HTMLTextAreaElement).value = "";
+});
+
+// ---------------------------------------------------------------------------
+// Cotações: requests customers make after the estimate. The team answers on WhatsApp and records the status.
+const QUOTE_STATUS: Record<string, string> = { nova: "Nova", em_atendimento: "Em atendimento", cotacao_enviada: "Cotação enviada", fechada: "Fechada", perdida: "Perdida" };
+const statusBadge = (status: string) => '<span class="badge ' + (({ nova: "new", fechada: "done", perdida: "off" } as Record<string, string>)[status] ?? "") + '">' + esc(QUOTE_STATUS[status] ?? status) + '</span>';
+const dateTime = (iso: string) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+/** Brazilian numbers as (11) 98765-4321; others with + and the country code. */
+function phone(digits: string): string {
+  const match = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(digits);
+  return match ? "(" + match[1] + ") " + match[2] + "-" + match[3] : "+" + digits;
+}
+let quotes: any[] = [];
+let tenantInfo: { name: string; whatsapp: string | null } | undefined;
+
+function showNewQuotes(count: number): void {
+  document.querySelectorAll<HTMLElement>(".navcount").forEach((el) => { el.hidden = count === 0; el.textContent = String(count); });
+  const note = $("#newQuotesNote");
+  note.hidden = count === 0;
+  note.replaceChildren();
+  if (!count) return;
+  const text = document.createElement("span");
+  text.textContent = count === 1 ? "Há 1 pedido de cotação novo. " : "Há " + count + " pedidos de cotação novos. ";
+  const open = document.createElement("button");
+  open.type = "button"; open.className = "btn light"; open.textContent = "Ver cotações";
+  open.style.marginLeft = "6px";
+  open.addEventListener("click", () => go("quotes"));
+  note.append(text, open);
+}
+async function loadQuotes(): Promise<void> {
+  if (!tenantId) return;
+  const params = new URLSearchParams();
+  const status = ($("#quoteStatus") as HTMLSelectElement).value;
+  const search = ($("#quoteSearch") as HTMLInputElement).value.trim();
+  if (status) params.set("status", status);
+  if (search) params.set("q", search);
+  try {
+    const data = await api("/v1/quotes" + (params.toString() ? "?" + params : ""));
+    quotes = data.quotes;
+    showNewQuotes(data.newCount);
+    renderQuotes(Boolean(status || search));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    $("#quoteRows").innerHTML = '<tr><td colspan="7">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as cotações.") + '</td></tr>';
+  }
+}
+function renderQuotes(filtered: boolean): void {
+  $("#quoteRows").innerHTML = quotes.map((q) => '<tr><td><strong>' + esc(q.code) + '</strong></td><td>' + esc(q.name) + '<small>' + esc(phone(q.whatsapp)) +
+    '</small></td><td>' + esc(dateTime(q.createdAt)) + '</td><td>' + formatNumber(q.estimatedFloorAreaM2) + ' m² · ' + formatNumber(q.totalVolumeM3) + ' m³</td><td>' +
+    esc(q.boxLabel ?? "Atendimento") + '</td><td>' + statusBadge(q.status) + '</td><td><button class="btn light" data-quote="' + esc(q.id) + '">Abrir</button></td></tr>').join("") ||
+    '<tr><td colspan="7" class="muted">' + (filtered ? "Nenhuma cotação encontrada com esse filtro." : "Nenhum pedido ainda. Eles aparecem aqui quando o cliente pede a cotação depois de confirmar a estimativa.") + '</td></tr>';
+  document.querySelectorAll<HTMLButtonElement>("#quoteRows [data-quote]").forEach((button) => button.addEventListener("click", () => void openQuote(button.dataset.quote!)));
+}
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+$("#quoteSearch").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => void loadQuotes(), 300); });
+$("#quoteStatus").addEventListener("change", () => void loadQuotes());
+// New requests show up in the menu while the panel stays open.
+setInterval(() => { if (tenantId && current && !document.body.classList.contains("must-change") && document.visibilityState === "visible") void loadQuotes(); }, 60_000);
+
+async function openQuote(id: string): Promise<void> {
+  const detail = $("#quoteDetail");
+  detail.hidden = false;
+  detail.innerHTML = '<p class="muted">Carregando cotação...</p>';
+  detail.scrollIntoView({ behavior: "smooth", block: "start" });
+  try {
+    renderQuoteDetail(await api("/v1/quotes/" + encodeURIComponent(id)));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    detail.innerHTML = '<p class="formmsg">' + esc(error instanceof Error ? error.message : "Não foi possível abrir a cotação.") + '</p>';
+  }
+}
+function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]; photoCount: number }): void {
+  const { quote, estimate } = data;
+  const firstName = String(quote.name).split(" ")[0];
+  const reply = "Olá, " + firstName + "! Aqui é da " + (current?.tenant.name ?? "equipe") + ", sobre a sua cotação " + quote.code + ".";
+  const photoUrl = (assetId: string) => API + "/v1/quotes/" + encodeURIComponent(quote.id) + "/photos/" + encodeURIComponent(assetId) + "?tenantId=" + encodeURIComponent(tenantId);
+  const photos = data.photoIds.length
+    ? '<div class="photos">' + data.photoIds.map((assetId, i) => '<a href="' + esc(photoUrl(assetId)) + '" target="_blank" rel="noopener" title="Abrir foto ' + (i + 1) + '"><img src="' + esc(photoUrl(assetId)) + '" alt="Foto ' + (i + 1) + ' enviada pelo cliente" loading="lazy"></a>').join("") + '</div><p class="muted">Guardadas por 30 dias a partir do pedido.</p>'
+    : '<p class="muted">' + (data.photoCount ? "As fotos já foram excluídas pelo prazo de guarda." : "Nenhuma foto registrada para esta estimativa.") + '</p>';
+  const items = (estimate?.items ?? []).map((item: any) => '<tr><td>' + esc(categoryLabel(item.category)) + '</td><td>' + item.quantity + '</td><td>' +
+    [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + (item.stackable ? "Sim" : "Não") + '</td><td>' +
+    formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
+  const box = estimate?.recommendation?.box;
+  $("#quoteDetail").innerHTML =
+    '<div class="qhead"><div><div class="muted">Pedido em ' + esc(dateTime(quote.createdAt)) + '</div><div class="qcode">' + esc(quote.code) + '</div></div><div class="linkrow">' +
+    '<a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="' + esc("https://wa.me/" + quote.whatsapp + "?text=" + encodeURIComponent(reply)) + '">Responder no WhatsApp</a>' +
+    (quote.email ? '<a class="btn light" style="text-decoration:none" href="' + esc("mailto:" + quote.email + "?subject=" + encodeURIComponent("Cotação " + quote.code)) + '">E-mail</a>' : "") +
+    '<button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
+    '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv"><dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
+    '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
+    formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd></dl>' +
+    '<form class="qform" id="quoteForm"><label class="muted" for="qStatus">Situação</label><select id="qStatus">' +
+    Object.entries(QUOTE_STATUS).map(([value, label]) => '<option value="' + value + '"' + (value === quote.status ? " selected" : "") + '>' + label + '</option>').join("") +
+    '</select><label class="muted" for="qNotes">Observações da equipe</label><textarea id="qNotes" maxlength="2000" placeholder="Preço passado, data combinada, motivo da perda..."></textarea>' +
+    '<div><button class="btn" type="submit">Salvar</button></div><p class="formmsg" id="quoteMsg" role="status" hidden></p></form></div>' +
+    '<div><h3>Fotos</h3>' + photos + '<h3 style="margin-top:18px">Itens confirmados pelo cliente</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Empilha</th><th>Volume</th></tr></thead><tbody>' +
+    (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
+  ($("#qNotes") as HTMLTextAreaElement).value = quote.notes ?? "";
+  $("#closeQuote").addEventListener("click", () => { $("#quoteDetail").hidden = true; $("#quoteDetail").replaceChildren(); });
+  $("#quoteForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = (event.currentTarget as HTMLFormElement).querySelector("button") as HTMLButtonElement;
+    button.disabled = true;
+    try {
+      await api("/v1/quotes/" + encodeURIComponent(quote.id), {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: ($("#qStatus") as HTMLSelectElement).value, notes: ($("#qNotes") as HTMLTextAreaElement).value }),
+      });
+      formMessage("#quoteMsg", "Salvo.", true);
+      await loadQuotes();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+      formMessage("#quoteMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
+    } finally { button.disabled = false; }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Operação (owners): the name customers see and the WhatsApp that receives quote requests.
+async function loadTenantInfo(): Promise<void> {
+  try {
+    tenantInfo = await api("/v1/tenant");
+    showWhatsappNote();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) showLogin(error.message);
+  }
+}
+function showWhatsappNote(): void {
+  const note = $("#quoteWhatsNote");
+  note.hidden = !tenantInfo || Boolean(tenantInfo.whatsapp);
+  note.replaceChildren();
+  if (note.hidden) return;
+  const text = document.createElement("span");
+  text.textContent = "O WhatsApp da operação não está cadastrado: o cliente recebe só o código, e a equipe chama pelo número que ele informou. ";
+  note.append(text);
+  if (document.body.classList.contains("is-owner")) {
+    const open = document.createElement("button");
+    open.type = "button"; open.className = "btn light"; open.textContent = "Cadastrar WhatsApp";
+    open.addEventListener("click", () => go("operation"));
+    note.append(open);
+  } else {
+    note.append("Peça a um dono para cadastrar em Operação.");
+  }
+}
+async function loadOperation(): Promise<void> {
+  formMessage("#operationMsg", "");
+  await loadTenantInfo();
+  if (!tenantInfo) return;
+  ($("#opName") as HTMLInputElement).value = tenantInfo.name;
+  ($("#opWhatsapp") as HTMLInputElement).value = tenantInfo.whatsapp ? phone(tenantInfo.whatsapp) : "";
+}
+$("#operationForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = (event.currentTarget as HTMLFormElement).querySelector("button") as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    tenantInfo = await api("/v1/tenant", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: ($("#opName") as HTMLInputElement).value, whatsapp: ($("#opWhatsapp") as HTMLInputElement).value }),
+    });
+    ($("#opWhatsapp") as HTMLInputElement).value = tenantInfo!.whatsapp ? phone(tenantInfo!.whatsapp) : "";
+    $("#tenantName").textContent = tenantInfo!.name;
+    if (current) current.tenant.name = tenantInfo!.name;
+    showWhatsappNote();
+    formMessage("#operationMsg", "Dados salvos. O cliente já vê o novo nome" + (tenantInfo!.whatsapp ? " e o botão do WhatsApp." : "."), true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#operationMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
+  } finally { button.disabled = false; }
 });
 
 async function init(): Promise<void> {

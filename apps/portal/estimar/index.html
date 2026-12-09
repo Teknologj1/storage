@@ -38,10 +38,10 @@ h1{font-size:clamp(30px,5vw,42px);letter-spacing:-1px;line-height:1.1;margin:10p
 <div class="eyebrow">Estimativa de espaço</div>
 <h1>Descubra o box ideal<br>para as suas coisas.</h1>
 <p class="sub">Envie fotos ou um vídeo curto dos itens que vai guardar. Você confere a lista sugerida e recebe a indicação do box.</p>
-<div class="steps"><div class="card"><b>01 · Fotografe</b><span class="muted">De ângulos diferentes</span></div><div class="card"><b>02 · Revise</b><span class="muted">Quantidades e medidas</span></div><div class="card"><b>03 · Escolha</b><span class="muted">Box recomendado</span></div></div>
+<div class="steps"><div class="card"><b>01 · Fotografe</b><span class="muted">De ângulos diferentes</span></div><div class="card"><b>02 · Revise</b><span class="muted">Quantidades e medidas</span></div><div class="card"><b>03 · Cote</b><span class="muted">Box indicado e cotação</span></div></div>
 <div class="callout" id="status" role="status" aria-live="polite">Preparando o atendimento...</div>
-<div id="start" hidden><space-estimator api-base="/api/public"></space-estimator></div>
-<p class="privacy">As fotos são usadas apenas para esta estimativa e excluídas automaticamente depois de 24 horas. Esta página não pede seus dados pessoais.</p>
+<div id="start" hidden><space-estimator api-base="/api/public" quote-request></space-estimator></div>
+<p class="privacy">As fotos são usadas apenas para esta estimativa e excluídas automaticamente depois de 24 horas (30 dias se você pedir uma cotação). Nome e WhatsApp só são pedidos se você solicitar a cotação.</p>
 </main>
 <script type="module" src="/src/index.ts"></script><script type="module" src="/src/customer.ts"></script>
 </body>

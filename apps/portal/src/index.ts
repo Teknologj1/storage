@@ -159,6 +159,10 @@ class SpaceEstimatorElement extends HTMLElement {
       '.secondary{border:1px solid #185c46;border-radius:8px;padding:9px 13px;background:#fff;color:#185c46;font-weight:700;cursor:pointer}.secondary:hover{background:#edf5ee}.addrow{display:block;width:100%;margin:8px 0 2px;border-style:dashed}' +
       '.failbox{margin:12px 0;padding:14px;border-radius:12px;background:#fff6e9;border:1px solid #f0dcc0;color:#76542e}.failbox strong{display:block;font-size:15px;margin-bottom:4px}.failbox .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}' +
       '.formerror{margin:8px 0;padding:8px 10px;border-radius:8px;background:#fff1e8;color:#76542e;font-size:13px;font-weight:700}' +
+      '.quote{margin:14px 0;padding:14px;border:1px solid #d5e2d9;border-radius:12px;background:#fff}.quote h3{margin:0 0 2px;font-size:16px}.field{display:block;margin:10px 0 0;font-weight:700;font-size:13px}.field small{font-weight:400;color:#65736d}' +
+      '.field input{display:block;width:100%;margin-top:4px;padding:10px;border:1px solid #c9d6cd;border-radius:8px;font:inherit;font-size:15px;font-weight:400;background:#fff}.field input:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.field input[aria-invalid=true]{border-color:#c9874a;background:#fff6e9}' +
+      '.quote .consentline{margin:12px 0 8px;font-size:12.5px;color:#3d4a45}.quote.done{background:#edf5ee;border-color:#cfe0d4}.qcode{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 8px}.qcode b{font:800 26px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;color:#185c46}' +
+      'a.primary{display:block;text-align:center;text-decoration:none}' +
       '</style>' +
       '<button class="launch">Calcular espaço pelos itens</button>' +
       '<section class="panel" aria-label="Estimativa de espaço">' +
@@ -511,6 +515,8 @@ class SpaceEstimatorElement extends HTMLElement {
     confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
     card.append(title, spaceComparison(finalData), confidence, itemsSummary(finalData.items ?? []));
     result.append(card);
+    // Public page: the customer can ask for a quote (<space-estimator quote-request>).
+    if (this.hasAttribute("quote-request")) result.append(this.quoteForm(finalData));
     for (const warning of finalData.warnings ?? []) {
       const note = document.createElement("div");
       note.className = "notice";
@@ -518,6 +524,100 @@ class SpaceEstimatorElement extends HTMLElement {
       result.append(note);
     }
     this.dispatchEvent(new CustomEvent("space-estimate-created", { detail: finalData, bubbles: true, composed: true }));
+  }
+
+  /** Name and WhatsApp (e-mail optional) for the team to send the quote; then the code and the operation's WhatsApp. */
+  private quoteForm(finalData: any): HTMLElement {
+    const form = document.createElement("form");
+    form.className = "quote";
+    form.noValidate = true;
+    form.innerHTML =
+      '<h3>Gostou? Peça sua cotação</h3><div class="muted">A equipe confere a sua lista e responde com preço e disponibilidade.</div>' +
+      '<label class="field">Nome<input name="name" autocomplete="name" maxlength="80"></label>' +
+      '<label class="field">WhatsApp<input name="whatsapp" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" placeholder="(11) 98765-4321"></label>' +
+      '<label class="field">E-mail <small>(opcional)</small><input name="email" type="email" autocomplete="email" maxlength="120"></label>' +
+      '<label class="line consentline"><input name="consent" type="checkbox"> Autorizo o contato da equipe por WhatsApp ou e-mail sobre esta cotação. As fotos desta estimativa ficam guardadas por 30 dias para a equipe conferir os itens.</label>' +
+      '<div class="formerror" role="alert" hidden></div><button class="primary wide" type="submit">Solicitar cotação</button>';
+    const field = (name: string) => form.querySelector('[name="' + name + '"]') as HTMLInputElement;
+    const problem = form.querySelector(".formerror") as HTMLElement;
+    const submit = form.querySelector("button") as HTMLButtonElement;
+    const show = (message: string, invalid?: HTMLInputElement) => {
+      problem.hidden = false;
+      problem.textContent = message;
+      if (invalid) { invalid.setAttribute("aria-invalid", "true"); invalid.focus(); }
+    };
+    form.addEventListener("input", (event) => (event.target as HTMLElement).removeAttribute("aria-invalid"));
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      problem.hidden = true;
+      const name = field("name").value.trim();
+      const whatsapp = field("whatsapp").value.trim();
+      const email = field("email").value.trim();
+      if (name.length < 2) return show("Informe seu nome.", field("name"));
+      if (whatsapp.replace(/\D/g, "").length < 10) return show("Informe seu WhatsApp com DDD, por exemplo (11) 98765-4321.", field("whatsapp"));
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return show("Confira o e-mail ou deixe o campo em branco.", field("email"));
+      if (!field("consent").checked) return show("Marque a autorização de contato para enviar o pedido.");
+      submit.disabled = true;
+      submit.textContent = "Enviando...";
+      try {
+        const response = await fetch(this.api("/v1/estimates/" + encodeURIComponent(finalData.estimateId) + "/quote"), {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name, whatsapp, ...(email ? { email } : {}), contactConsent: true }),
+        });
+        const data = await readJson(response);
+        if (!response.ok) throw new Error(data.message || data.error || "Não foi possível enviar o pedido.");
+        form.replaceWith(this.quoteDone(data));
+        this.dispatchEvent(new CustomEvent("space-quote-requested", { detail: { estimateId: finalData.estimateId, code: data.code }, bubbles: true, composed: true }));
+      } catch (error) {
+        submit.disabled = false;
+        submit.textContent = "Solicitar cotação";
+        show(error instanceof Error ? error.message : "Não foi possível enviar o pedido.");
+      }
+    });
+    return form;
+  }
+
+  private quoteDone(data: any): HTMLElement {
+    const done = document.createElement("section");
+    done.className = "quote done";
+    done.setAttribute("role", "status");
+    const label = document.createElement("div");
+    label.className = "totlabel";
+    label.textContent = "Pedido enviado · seu código";
+    const codeLine = document.createElement("div");
+    codeLine.className = "qcode";
+    const code = document.createElement("b");
+    code.textContent = data.code;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "secondary";
+    copy.textContent = "Copiar código";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(data.code); copy.textContent = "Copiado"; }
+      catch { copy.textContent = "Copie: " + data.code; }
+    });
+    codeLine.append(code, copy);
+    const text = document.createElement("p");
+    text.className = "line";
+    text.textContent = data.whatsappUrl
+      ? "Para agilizar, chame a equipe no WhatsApp: a mensagem já vai com o código e o box indicado."
+      : "A equipe" + (data.tenantName ? " de " + data.tenantName : "") + " vai falar com você pelo WhatsApp informado. Guarde o código.";
+    done.append(label, codeLine, text);
+    if (data.whatsappUrl) {
+      const link = document.createElement("a");
+      link.className = "primary wide";
+      link.href = data.whatsappUrl;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = "Abrir WhatsApp";
+      done.append(link);
+    }
+    const kept = document.createElement("div");
+    kept.className = "muted";
+    kept.style.marginTop = "8px";
+    kept.textContent = "As fotos desta estimativa ficam guardadas por " + (data.photoRetentionDays ?? 30) + " dias para a equipe conferir os itens.";
+    done.append(kept);
+    return done;
   }
 }
 if (!customElements.get("space-estimator")) customElements.define("space-estimator", SpaceEstimatorElement);
