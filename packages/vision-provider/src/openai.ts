@@ -46,6 +46,7 @@ export class OpenAIVisionProvider implements VisionAnalysisProvider {
         "Dimensions are estimates, not measurements. If the photos provide no reliable scale reference, state this in warnings and use low per-item confidence.",
         "Do not claim precise physical measurement from perspective alone. Mark fragile or non-stackable items as stackable=false.",
         "Use evidence to briefly describe visible cues. If the images do not show storage items, return an empty items array.",
+        "Write every text field in Brazilian Portuguese (pt-BR): category is a short item name such as \"sofá de 3 lugares\", \"caixa média\" or \"geladeira\"; evidence and warnings are full sentences in Portuguese.",
       ].join(" "),
     }];
     for (const photo of input.photos) {
@@ -92,7 +93,7 @@ export class OpenAIVisionProvider implements VisionAnalysisProvider {
     });
     const mean = items.length ? items.reduce((sum, item) => sum + item.confidence, 0) / items.length : 0;
     return {
-      provider: this.providerName, model: this.model, promptVersion: "storage-inventory-1",
+      provider: this.providerName, model: this.model, promptVersion: "storage-inventory-2-pt-br",
       items, confidence: mean >= 0.8 ? "high" : mean >= 0.55 ? "medium" : "low",
       warnings: parsed.warnings,
     };

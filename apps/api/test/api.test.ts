@@ -60,3 +60,16 @@ test("cleanup requires the cron secret", async () => {
   const response = await app.inject({ method: "GET", url: "/api/internal/cleanup" });
   assert.equal(response.statusCode, 401);
 });
+
+test("errors are answered in Portuguese, including framework errors", async () => {
+  const notFound = await app.inject({ method: "GET", url: "/api/nao-existe" });
+  assert.equal(notFound.statusCode, 404);
+  assert.equal(notFound.json().message, "Endereço não encontrado na API.");
+  const badJson = await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: { "content-type": "application/json" }, payload: "{" });
+  assert.equal(badJson.statusCode, 400);
+  assert.equal(badJson.json().message, "Requisição inválida. Confira os dados enviados.");
+  const badTenant = await app.inject({ method: "POST", url: "/api/v1/uploads" });
+  assert.equal(badTenant.json().message, "Identificação da operação (tenantId) ausente ou inválida.");
+  const badId = await app.inject({ method: "GET", url: "/api/v1/estimates/abc" });
+  assert.equal(badId.json().message, "Estimativa não encontrada.");
+});

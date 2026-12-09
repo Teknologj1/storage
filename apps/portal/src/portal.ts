@@ -1,9 +1,12 @@
+import { formatNumber, statusLabel } from "@espaco/estimation";
 const API = "/api";
 const TENANT = "demo-tenant";
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 let boxes: any[] = [];
 let estimates: any[] = [];
+/** Box measures without forced decimals: 1,5 · 2 · 2,5. */
+const meters = (value: number) => Number(value).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 
 async function api(path: string, init?: RequestInit): Promise<any> {
   const response = await fetch(API + path, init);
@@ -18,7 +21,7 @@ function go(view: string): void {
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
   const names: Record<string, string> = { home: "Visão geral", estimate: "Nova estimativa", boxes: "Catálogo de boxes", history: "Histórico" };
-  $("#crumb").textContent = names[view] ?? "Espaço Certo";
+  $("#crumb").textContent = names[view] ?? "Boxly";
   if (view === "boxes") renderBoxes();
   if (view === "history") renderHistory();
 }
@@ -28,8 +31,8 @@ document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventL
 function renderBoxes(): void {
   $("#boxCount").textContent = String(boxes.length);
   $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span></td><td>' +
-    b.usableLengthM + ' × ' + b.usableWidthM + ' × ' + b.usableHeightM + ' m</td><td>' + (b.usableLengthM * b.usableWidthM).toFixed(1) +
-    ' m²</td><td>' + b.doorWidthM + ' × ' + b.doorHeightM + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
+    meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(b.usableLengthM * b.usableWidthM, 1) +
+    ' m²</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
     (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
     (b.available ? "Pausar" : "Ativar") + '</button></td></tr>').join("");
   document.querySelectorAll<HTMLButtonElement>(".toggle").forEach((button) => button.addEventListener("click", async () => {
@@ -39,9 +42,9 @@ function renderBoxes(): void {
 }
 function renderHistory(): void {
   const rows = estimates.map((e) => '<tr><td>' + esc(e.estimateId.slice(0, 8)) + '</td><td>' +
-    (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + e.items.length + '</td><td>' + e.totalVolumeM3.toFixed(2) +
-    ' m³</td><td>' + e.estimatedFloorAreaM2.toFixed(2) + ' m²</td><td>' +
-    esc(e.recommendation?.box.label ?? "Atendimento") + '</td><td>' + esc(e.status) + '</td></tr>').join("");
+    (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + e.items.length + '</td><td>' + formatNumber(e.totalVolumeM3) +
+    ' m³</td><td>' + formatNumber(e.estimatedFloorAreaM2) + ' m²</td><td>' +
+    esc(e.recommendation?.box.label ?? "Atendimento") + '</td><td>' + esc(statusLabel(e.status)) + '</td></tr>').join("");
   $("#historyRows").innerHTML = rows || '<tr><td colspan="7" class="muted">Nenhuma estimativa registrada.</td></tr>';
 }
 function renderHome(): void {
@@ -50,8 +53,8 @@ function renderHome(): void {
   $("#recommendedCount").textContent = String(estimates.filter((e) => e.status === "recommended").length);
   // The API lists estimates newest first.
   const rows = estimates.slice(0, 5).map((e) => '<tr><td>' + esc(e.estimateId.slice(0, 8)) +
-    '</td><td>' + (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + e.totalVolumeM3.toFixed(2) + ' m³</td><td>' +
-    esc(e.recommendation?.box.label ?? "Atendimento") + '</td><td><span class="badge">' + esc(e.status) + '</span></td></tr>').join("");
+    '</td><td>' + (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + formatNumber(e.totalVolumeM3) + ' m³</td><td>' +
+    esc(e.recommendation?.box.label ?? "Atendimento") + '</td><td><span class="badge">' + esc(statusLabel(e.status)) + '</span></td></tr>').join("");
   $("#recentRows").innerHTML = rows || '<tr><td colspan="5" class="muted">Nenhuma estimativa por enquanto.</td></tr>';
 }
 async function saveBoxes(): Promise<void> {

@@ -73,8 +73,20 @@ app.setErrorHandler((error: Error & { statusCode?: number; code?: string }, requ
     return reply.code(status).send({ error: "internal_error", message: "Erro interno da API. Consulte os logs do serviço." });
   }
   if (status === 413) return reply.code(413).send({ error: "image_too_large", message: `Cada imagem pode ter no máximo ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.` });
-  return reply.code(status).send({ error: error.code ?? "bad_request", message: error.message });
+  // Framework errors (body parsing, content type...) carry English text; answer in Portuguese and keep the code.
+  return reply.code(status).send({ error: error.code ?? "bad_request", message: CLIENT_ERROR_MESSAGES[status] ?? "A requisição não pôde ser processada." });
 });
+const CLIENT_ERROR_MESSAGES: Record<number, string> = {
+  400: "Requisição inválida. Confira os dados enviados.",
+  401: "Acesso não autorizado.",
+  403: "Acesso negado.",
+  404: "Endereço não encontrado na API.",
+  405: "Método não permitido para este endereço.",
+  406: "Formato de resposta não suportado.",
+  415: "Tipo de conteúdo não aceito.",
+  429: "Muitas requisições. Aguarde um instante e tente novamente.",
+};
+app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: "not_found", message: "Endereço não encontrado na API." }));
 
 // ---------------------------------------------------------------------------
 // Services (database, image storage, vision provider) are prepared on first use, so a
@@ -218,7 +230,7 @@ app.get("/api/v1/meta", async () => ({
 
 app.get("/api/internal/cleanup", async (request, reply) => {
   const secret = readEnv(ENV.cronSecret);
-  if (!secret || request.headers.authorization !== `Bearer ${secret}`) return reply.code(401).send({ error: "unauthorized" });
+  if (!secret || request.headers.authorization !== `Bearer ${secret}`) return reply.code(401).send({ error: "unauthorized", message: "Acesso não autorizado." });
   return pruneExpiredPhotos(await getServices());
 });
 
@@ -226,13 +238,13 @@ app.get("/api/internal/cleanup", async (request, reply) => {
 // Uploads and catalog
 app.post<{ Querystring: { tenantId?: string } }>("/api/v1/uploads", async (request, reply) => {
   const tenantId = tenantFrom(request.query.tenantId);
-  if (!tenantId) return reply.code(400).send({ error: "tenant_required" });
+  if (!tenantId) return reply.code(400).send({ error: "tenant_required", message: "Identificação da operação (tenantId) ausente ou inválida." });
   if (!request.isMultipart()) return reply.code(415).send({ error: "multipart_required", message: "Envie a imagem como multipart/form-data." });
   const { store, images } = await getServices();
   const part = await request.file();
-  if (!part) return reply.code(400).send({ error: "image_required" });
+  if (!part) return reply.code(400).send({ error: "image_required", message: "Envie uma imagem." });
   const bytes = await part.toBuffer();
-  if (!LocalImageStorage.isValidImage(part.mimetype, bytes)) return reply.code(415).send({ error: "unsupported_or_invalid_image" });
+  if (!LocalImageStorage.isValidImage(part.mimetype, bytes)) return reply.code(415).send({ error: "unsupported_or_invalid_image", message: "Formato de imagem não aceito. Envie JPEG, PNG ou WebP." });
   const asset = await images.save(tenantId, part.mimetype, bytes);
   try { await store.addAsset(asset); }
   catch (error) { await images.delete(asset).catch(() => undefined); throw error; }
@@ -244,7 +256,7 @@ app.post<{ Querystring: { tenantId?: string } }>("/api/v1/uploads", async (reque
 
 app.get<{ Querystring: { tenantId?: string } }>("/api/v1/boxes", async (request, reply) => {
   const tenantId = request.query.tenantId === undefined ? DEMO_TENANT : tenantFrom(request.query.tenantId);
-  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant" });
+  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Identificação da operação (tenantId) inválida." });
   const { store } = await getServices();
   return store.getBoxes(tenantId);
 });
@@ -254,7 +266,7 @@ app.put<{ Body: { tenantId?: string; boxes?: StorageBox[] } }>("/api/v1/boxes", 
   if (!tenantId || !Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
     !box || typeof box.id !== "string" || !box.id || typeof box.label !== "string" || !box.label || typeof box.available !== "boolean" ||
     [box.usableLengthM, box.usableWidthM, box.usableHeightM, box.doorWidthM, box.doorHeightM].some((n) => !Number.isFinite(n) || n <= 0)
-  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog" });
+  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos e medidas maiores que zero." });
   const { store } = await getServices();
   await store.saveBoxes(tenantId, boxes);
   return { tenantId, boxes };
@@ -267,7 +279,7 @@ const appendAudit = (store: PostgresStore, event: Omit<AuditEvent, "eventId" | "
 
 app.get<{ Querystring: { tenantId?: string } }>("/api/v1/estimates", async (request, reply) => {
   const tenantId = request.query.tenantId === undefined ? DEMO_TENANT : tenantFrom(request.query.tenantId);
-  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant" });
+  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Identificação da operação (tenantId) inválida." });
   const { store } = await getServices();
   return store.listEstimates(tenantId);
 });
@@ -341,12 +353,12 @@ function validReviewItems(items: unknown): items is DetectedItem[] {
 }
 
 app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/api/v1/estimates/:id/review", async (request, reply) => {
-  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found" });
+  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
   const items = request.body?.items;
-  if (!validReviewItems(items)) return reply.code(400).send({ error: "invalid_review_items" });
+  if (!validReviewItems(items)) return reply.code(400).send({ error: "invalid_review_items", message: "Revise os itens: quantidades devem ser números inteiros e as medidas, maiores que zero." });
   const { store } = await getServices();
   const record = await store.getEstimate(request.params.id);
-  if (!record) return reply.code(404).send({ error: "estimate_not_found" });
+  if (!record) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
   const analysis = { ...record.analysis, items };
   const boxes = await store.getBoxes(record.tenantId);
   const calculated = recommendBox(request.params.id, analysis, boxes);
@@ -367,16 +379,16 @@ app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>("/api/v1/e
 });
 
 app.get<{ Params: { id: string } }>("/api/v1/estimates/:id", async (request, reply) => {
-  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found" });
+  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
   const { store } = await getServices();
   const record = await store.getEstimate(request.params.id);
-  if (!record) return reply.code(404).send({ error: "estimate_not_found" });
+  if (!record) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
   return record.result;
 });
 app.get<{ Params: { id: string } }>("/api/v1/estimates/:id/audit", async (request, reply) => {
-  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found" });
+  if (!UUID_RE.test(request.params.id)) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
   const { store } = await getServices();
   const record = await store.getEstimate(request.params.id);
-  if (!record) return reply.code(404).send({ error: "estimate_not_found" });
+  if (!record) return reply.code(404).send({ error: "estimate_not_found", message: "Estimativa não encontrada." });
   return store.listByEstimate(request.params.id);
 });
