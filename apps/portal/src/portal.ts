@@ -36,7 +36,7 @@ function go(view: string): void {
   if (view === "team" && !document.body.classList.contains("is-owner")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
-  const names: Record<string, string> = { home: "Visão geral", estimate: "Nova estimativa", boxes: "Catálogo de boxes", history: "Histórico", team: "Equipe", account: "Minha conta" };
+  const names: Record<string, string> = { home: "Visão geral", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", team: "Equipe", account: "Minha conta" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
@@ -118,13 +118,9 @@ function showLogin(message?: string): void {
   const error = $("#loginError");
   error.hidden = !message;
   error.textContent = message ?? "";
-  document.title = "Início · Boxly";
-  // The landing page shows the customer option first; jump to the form only when asked or after an error.
-  if (message || location.hash === "#entrar") ($("#loginEmail") as HTMLInputElement).focus();
+  document.title = "Área da equipe · Boxly";
+  ($("#loginEmail") as HTMLInputElement).focus();
 }
-window.addEventListener("hashchange", () => {
-  if (location.hash === "#entrar" && document.body.classList.contains("signed-out")) ($("#loginEmail") as HTMLInputElement).focus();
-});
 function applySession(session: SessionInfo): void {
   current = session;
   tenantId = session.tenant.id;
@@ -139,7 +135,8 @@ function applySession(session: SessionInfo): void {
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
-  if (location.hash === "#entrar") history.replaceState(null, "", location.pathname);
+  $("#estimateCustomerLink").setAttribute("href", link);
+  $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
   go(session.user.mustChangePassword ? "account" : "home");
 }
 function requirePasswordChange(): void {
@@ -174,12 +171,12 @@ $("#logout").addEventListener("click", async () => {
   boxes = []; estimates = [];
   showLogin();
 });
-$("#copyLink").addEventListener("click", async () => {
+for (const id of ["#copyLink", "#copyLink2"]) $(id).addEventListener("click", async () => {
   const input = $("#customerLink") as HTMLInputElement;
   try { await navigator.clipboard.writeText(input.value); }
   catch { input.select(); document.execCommand("copy"); }
-  $("#copyLink").textContent = "Copiado";
-  setTimeout(() => { $("#copyLink").textContent = "Copiar link"; }, 2000);
+  $(id).textContent = "Copiado";
+  setTimeout(() => { $(id).textContent = "Copiar link"; }, 2000);
 });
 
 function showConnectionStatus(mode?: string, problem?: string): void {
@@ -304,7 +301,7 @@ function showCredentials(title: string, hint: string, message: string, email: st
 }
 function accessMessage(email: string, password?: string): string {
   const operation = current?.tenant.name ? " (" + current.tenant.name + ")" : "";
-  const lines = ["Olá! Seu acesso à área da equipe do Boxly" + operation + " está pronto.", "", "Endereço: " + location.origin + "/#entrar", "E-mail: " + email];
+  const lines = ["Olá! Seu acesso à área da equipe do Boxly" + operation + " está pronto.", "", "Endereço: " + location.origin + "/equipe/", "E-mail: " + email];
   if (password) lines.push("Senha temporária: " + password, "", "No primeiro acesso, você vai criar uma senha só sua.");
   else lines.push("", "Entre com a senha que você já usa no Boxly.");
   return lines.join("\n");

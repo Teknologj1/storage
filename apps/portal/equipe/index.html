@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Área da equipe · Boxly</title>
+<meta name="description" content="Área da equipe do Boxly.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#185c46">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+:root{--ink:#18221f;--muted:#68756e;--line:#e3e9e4;--paper:#f6f8f5;--green:#185c46;--mint:#e6f1e9;--white:#fff}
+*{box-sizing:border-box}
+html,body{width:100%;min-height:100%;margin:0}
+body{background:var(--paper);color:var(--ink);font:14px/1.5 Inter,system-ui,"Segoe UI",sans-serif;overflow-x:hidden}
+button,input,select,textarea{font:inherit}
+.layout{width:100%;min-height:100vh;display:grid;grid-template-columns:250px minmax(0,1fr)}
+.side{position:sticky;top:0;height:100vh;min-height:540px;background:#fff;border-right:1px solid var(--line);padding:23px 16px;display:flex;flex-direction:column}
+.brand{font-size:18px;font-weight:800;padding:4px 10px 30px;display:flex;gap:10px;align-items:center}
+.logo{background:var(--green);color:#d8f379;width:31px;height:31px;border-radius:10px;display:grid;place-items:center;flex:none}
+.label{font-size:10px;letter-spacing:1.2px;color:#87938c;font-weight:800;padding:8px 11px}
+.nav{border:0;background:none;text-align:left;padding:11px;border-radius:9px;margin:2px 0;color:#526159;cursor:pointer}
+.navlink{display:block;text-decoration:none}
+.nav.active,.nav:hover{background:var(--mint);color:var(--green);font-weight:700}
+.sidefoot{margin-top:auto;border-top:1px solid var(--line);padding:17px 10px;color:var(--muted);font-size:12px}
+.main{min-width:0;width:100%}
+.top{min-height:66px;padding:12px clamp(18px,3vw,42px);border-bottom:1px solid var(--line);background:#fff;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.content{width:min(100%,1260px);padding:clamp(24px,3.2vw,44px);margin:0 auto}
+.eyebrow{font-size:10px;color:var(--green);letter-spacing:1.6px;text-transform:uppercase;font-weight:800}
+.title{font-size:clamp(28px,3vw,38px);letter-spacing:-1px;line-height:1.12;margin:8px 0}
+.sub{color:var(--muted);margin:0;max-width:680px}
+.view{display:none;min-width:0}.view.active{display:block}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:26px}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:22px}
+.steps .card{padding:15px}
+.card{min-width:0;background:#fff;border:1px solid var(--line);border-radius:14px;padding:19px}
+.stat{font-size:26px;font-weight:800;letter-spacing:-.7px;margin-top:6px}
+.muted{font-size:12px;color:var(--muted)}
+.section{margin-top:24px}
+.sectionhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.sectionhead h2,.card h2{font-size:16px;margin:0}
+.btn{border:0;border-radius:8px;padding:10px 13px;background:var(--green);color:#fff;font-weight:700;cursor:pointer}
+.btn.light{background:#fff;border:1px solid var(--line);color:var(--ink)}
+.tablewrap{max-width:100%;overflow:auto;overscroll-behavior-x:contain;background:#fff;border:1px solid var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse;min-width:620px}
+th,td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--line);font-size:12px}
+th{font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:#7c8981}
+tr:last-child td{border-bottom:0}
+.badge{padding:4px 8px;border-radius:30px;background:var(--mint);color:var(--green);font-weight:700;font-size:10px}
+.badge.off{background:#f0f1ef;color:#6e7772}
+.formgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px;margin:14px 0}
+.field{min-width:0}.field label{display:block;font-size:11px;color:var(--muted);margin-bottom:5px}
+.field input,.field select{width:100%;min-width:0;border:1px solid var(--line);border-radius:8px;padding:9px;background:#fff}
+.formactions{display:flex;justify-content:flex-end;gap:9px;margin-top:10px}
+.callout{padding:14px;border-radius:10px;background:#fff6e9;color:#76542e;font-size:12px;margin-top:14px}.callout.ready{background:var(--mint);color:var(--green)}.callout.error{background:#fff1e8;color:#76542e}
+.mobile{display:none}
+[hidden]{display:none!important}
+.signed-out .layout,.signed-out .mobile,body:not(.signed-out) .login{display:none!important}
+body:not(.is-owner) .owner-only{display:none!important}
+.must-change .side .nav:not([data-view="account"]),.must-change .mobile,.must-change #crumb{visibility:hidden}
+body:not(.must-change) .forced-only{display:none!important}.must-change .unforced-only{display:none!important}
+.whobtn{border:0;background:none;padding:6px 4px;color:var(--muted);font-size:12px;cursor:pointer;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.whobtn:hover{color:var(--green);text-decoration:underline}
+.formmsg{font-size:12px;margin:10px 0 0;padding:10px;border-radius:8px;background:#fff1e8;color:#8a3b12}.formmsg.ok{background:var(--mint);color:var(--green)}
+.credentials{border:2px solid var(--green)}.credentials textarea{width:100%;min-height:150px;border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--paper);resize:vertical;font-size:13px}
+.rowactions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.rowactions .btn{padding:7px 10px;font-size:12px}
+.btn.danger{background:#fff;border:1px solid #f1c9b5;color:#9a3b12}
+.btn:disabled{opacity:.6;cursor:wait}
+.narrow{max-width:520px}
+.login{min-height:100vh;display:flex;flex-direction:column}
+.publictop{background:#fff;border-bottom:1px solid var(--line);padding:12px clamp(18px,4vw,42px);display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;z-index:5}
+.publictop .brand{padding:0;color:var(--ink);text-decoration:none}
+.landing{width:min(100%,1080px);margin:0 auto;padding:clamp(28px,5vw,64px) clamp(18px,4vw,42px) 48px}
+.choice{display:grid;gap:12px;padding:24px}.choice h2{font-size:21px;letter-spacing:-.4px;margin:0}.choice p{margin:0}
+.choice .btn{min-height:46px;display:flex;align-items:center;justify-content:center;text-decoration:none;text-align:center}
+.choice.customer{background:var(--green);border-color:var(--green);color:#fff}
+.choice.customer .eyebrow{color:#d8f379}.choice.customer .muted{color:#d6e6dc;font-size:14px}
+.choice.customer .btn{background:#d8f379;color:var(--green)}
+.choice ul{margin:0;padding-left:18px;color:#d6e6dc;font-size:13px;display:grid;gap:4px}
+.choice .field input{padding:11px}
+.landingnote{margin-top:22px;font-size:12px;color:var(--muted)}
+.loginpage{width:min(100%,460px);padding-top:clamp(32px,8vw,80px)}.landingnote a{color:var(--green);font-weight:700}
+.topright{display:flex;align-items:center;gap:10px;min-width:0}.topright .muted{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.linkrow{display:flex;gap:8px;flex-wrap:wrap}.linkrow input{flex:1 1 280px;min-width:0;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--paper)}
+@media(max-width:900px){
+ .layout{display:block;min-height:100vh}.side{display:none}.top{min-height:58px;padding:10px 18px}
+ .content{padding:25px 20px 100px}.mobile{display:flex;position:fixed;z-index:20;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);justify-content:space-around;padding:8px max(8px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+ .mobile button{flex:1;min-height:44px;border:0;background:none;color:var(--muted);font-size:11px;line-height:1.35;cursor:pointer}
+ .mobile button.active{color:var(--green);font-weight:800}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .steps{grid-template-columns:repeat(3,minmax(0,1fr))}.formgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:560px){
+ .top .muted{max-width:45%;text-align:right}.content{padding:22px 15px 100px}
+ .title{font-size:29px}.grid,.steps{grid-template-columns:1fr;gap:10px}
+ .steps .card{padding:13px 15px}.card{padding:16px}.formgrid{grid-template-columns:1fr}
+ .sectionhead{align-items:flex-start;flex-wrap:wrap}.sectionhead .btn{white-space:nowrap}
+ .btn{min-height:42px}
+}
+</style>
+</head>
+<body class="signed-out"><div class="login" id="login"><header class="publictop"><a class="brand" href="/"><span class="logo">B</span> Boxly</a><a class="btn light" href="/">← Voltar ao site</a></header>
+<main class="landing loginpage"><form class="card choice" id="loginForm" novalidate><div class="eyebrow">Área da equipe</div><h1 class="title" style="font-size:28px;margin:0">Entrar</h1><p class="muted">Catálogo de boxes, estimativas, histórico e equipe da operação.</p><div class="field"><label for="loginEmail">E-mail</label><input id="loginEmail" name="email" type="email" autocomplete="username" required></div><div class="field"><label for="loginPassword">Senha</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required></div><div class="callout error" id="loginError" role="alert" hidden></div><button class="btn" type="submit">Entrar</button><p class="muted" style="margin:0">Esqueceu a senha? Peça a um dono da operação uma nova senha temporária.</p></form>
+<p class="landingnote">É cliente e quer saber o tamanho do box? <a href="/estimar/">Estimar meu espaço</a></p></main></div><div class="layout"><aside class="side"><div class="brand"><span class="logo">B</span> Boxly</div><div class="label">OPERAÇÃO PRÓPRIA</div><button class="nav active" data-view="home">▦ &nbsp; Visão geral</button><button class="nav" data-view="estimate">✦ &nbsp; Estimar para um cliente</button><button class="nav" data-view="boxes">▤ &nbsp; Catálogo de boxes</button><button class="nav" data-view="history">◷ &nbsp; Histórico</button><button class="nav owner-only" data-view="team">☺ &nbsp; Equipe</button><button class="nav" data-view="account">⚙ &nbsp; Minha conta</button><a class="nav navlink" id="customerNav" href="/estimar/" target="_blank" rel="noopener">↗ &nbsp; Abrir página do cliente</a><div class="sidefoot">Operação<br><strong id="tenantName">—</strong></div></aside>
+<main class="main"><header class="top"><span id="crumb">Visão geral</span><span class="topright"><button class="whobtn" id="who" type="button" title="Minha conta"></button><button class="btn light" id="logout" type="button">Sair</button></span></header><section class="content">
+<div class="view active" id="home"><div class="eyebrow">Painel do operador</div><div class="eyebrow">Boxly · nome de trabalho</div><h1 class="title">O box ideal começa<br>com uma foto.</h1><p class="sub">Envie fotos dos seus objetos. Nossa inteligência artificial estima o espaço necessário e recomenda o tamanho ideal para armazenamento.</p><div class="callout" id="connectionStatus" role="status" aria-live="polite">Conectando à API...</div><div class="steps"><div class="card"><b>01 · Fotografe</b><div class="muted">Seus objetos</div></div><div class="card"><b>02 · Analise</b><div class="muted">IA calcula o volume</div></div><div class="card"><b>03 · Escolha</b><div class="muted">Box recomendado</div></div></div><div class="grid"><div class="card"><div class="muted">Boxes cadastrados</div><div class="stat" id="boxCount">—</div></div><div class="card"><div class="muted">Estimativas realizadas</div><div class="stat" id="estimateCount">—</div></div><div class="card"><div class="muted">Recomendações recentes</div><div class="stat" id="recommendedCount">—</div></div></div><div class="section"><div class="sectionhead"><h2>Atalhos</h2></div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-go="estimate">Estimar para um cliente</button><button class="btn light" data-go="boxes">Configurar meus boxes</button></div></div><div class="section card"><div class="sectionhead"><h2>Link de atendimento para clientes</h2></div><p class="muted" style="margin:0 0 10px">Envie este link para o cliente estimar o espaço pelo celular. Ele não precisa de login e só vê a própria estimativa.</p><div class="linkrow"><input id="customerLink" readonly aria-label="Link de atendimento"><button class="btn" id="copyLink" type="button">Copiar link</button><a class="btn light" id="openLink" target="_blank" rel="noopener" style="text-decoration:none">Abrir</a></div></div><div class="section"><div class="sectionhead"><h2>Atividade recente</h2><button class="btn light" data-go="history">Ver histórico</button></div><div class="tablewrap"><table><thead><tr><th>Referência</th><th>Data</th><th>Volume</th><th>Recomendação</th><th>Situação</th></tr></thead><tbody id="recentRows"><tr><td colspan="5" class="muted">Nenhuma estimativa por enquanto.</td></tr></tbody></table></div></div><div class="callout" id="modeNote">Modo atual: o fluxo aceita fotos, mas o adaptador de visão ainda devolve inventário demonstrativo. Nenhuma foto é enviada para um sistema externo.</div></div>
+<div class="view" id="estimate"><div class="eyebrow">Atendimento</div><h1 class="title">Estimar para<br>um cliente.</h1><p class="sub">Use quando o cliente mandou as fotos ou o vídeo pelo WhatsApp, ou está com você no balcão. A estimativa fica no histórico da operação.</p><div class="callout ready" style="max-width:680px">Quer que o próprio cliente faça? Envie o link <a id="estimateCustomerLink" href="/estimar/" target="_blank" rel="noopener" style="color:inherit;font-weight:800">/estimar/</a>: ele estima sozinho pelo celular, sem login. <button class="btn light" type="button" id="copyLink2" style="margin-left:6px;padding:6px 10px">Copiar link</button></div><div class="section"><space-estimator api-base="/api"></space-estimator></div></div>
+<div class="view" id="boxes"><div class="eyebrow">Configuração do negócio</div><h1 class="title">Catálogo de boxes</h1><p class="sub">Cadastre dimensões úteis e abertura de cada box. A recomendação será calculada contra este catálogo.</p><div class="section card"><div class="sectionhead"><h2>Adicionar box</h2></div><form id="boxForm"><div class="formgrid"><div class="field"><label>ID interno</label><input name="id" placeholder="box-p" required></div><div class="field"><label>Nome exibido</label><input name="label" placeholder="Box P · 3 m²" required></div><div class="field"><label>Comprimento útil (m)</label><input name="length" type="number" min=".1" step=".1" required></div><div class="field"><label>Largura útil (m)</label><input name="width" type="number" min=".1" step=".1" required></div><div class="field"><label>Altura útil (m)</label><input name="height" type="number" min=".1" step=".1" required></div><div class="field"><label>Largura da porta (m)</label><input name="doorWidth" type="number" min=".1" step=".1" required></div><div class="field"><label>Altura da porta (m)</label><input name="doorHeight" type="number" min=".1" step=".1" required></div><div class="field" style="display:flex;align-items:end"><button class="btn" type="submit">Salvar box</button></div></div></form></div><div class="section"><div class="tablewrap"><table><thead><tr><th>Box</th><th>Dimensões</th><th>Área</th><th>Abertura</th><th>Disponibilidade</th><th></th></tr></thead><tbody id="boxRows"></tbody></table></div></div></div>
+<div class="view" id="history"><div class="eyebrow">Atendimento</div><h1 class="title">Histórico de estimativas</h1><p class="sub">Consulte as recomendações geradas neste ambiente.</p><div class="section tablewrap"><table><thead><tr><th>ID</th><th>Data</th><th>Itens</th><th>Volume</th><th>Área</th><th>Box</th><th>Situação</th></tr></thead><tbody id="historyRows"></tbody></table></div></div>
+<div class="view" id="team"><div class="eyebrow">Gestão da operação</div><h1 class="title">Equipe</h1><p class="sub">Cadastre quem trabalha com você. O Boxly cria o acesso na hora e gera uma senha temporária para você enviar à pessoa.</p>
+<div class="callout" id="teamNote" hidden></div>
+<div class="section card"><div class="sectionhead"><h2>Adicionar pessoa</h2></div><form id="teamForm"><div class="formgrid"><div class="field" style="grid-column:span 2"><label for="teamEmail">E-mail</label><input id="teamEmail" name="email" type="email" autocomplete="off" placeholder="nome@empresa.com.br" required></div><div class="field"><label for="teamRole">Papel</label><select id="teamRole" name="role"><option value="operator">Operador</option><option value="owner">Dono</option></select></div><div class="field" style="display:flex;align-items:end"><button class="btn" type="submit" style="width:100%">Adicionar à equipe</button></div></div></form><p class="muted" style="margin:0"><b>Operador</b>: faz estimativas, vê o histórico e edita os boxes. <b>Dono</b>: tudo isso e também gerencia a equipe.</p><p class="formmsg" id="teamError" role="alert" hidden></p></div>
+<div class="section card credentials" id="teamResult" hidden><div class="sectionhead"><h2 id="teamResultTitle">Acesso criado</h2></div><p class="muted" id="teamResultHint" style="margin:0 0 10px"></p><textarea id="teamMessage" readonly aria-label="Mensagem para enviar"></textarea><div class="linkrow" style="margin-top:10px"><button class="btn" id="copyTeamMessage" type="button">Copiar mensagem</button><a class="btn light" id="whatsTeamMessage" target="_blank" rel="noopener" style="text-decoration:none">Enviar pelo WhatsApp</a><a class="btn light" id="mailTeamMessage" style="text-decoration:none">Enviar por e-mail</a><button class="btn light" id="closeTeamResult" type="button">Fechar</button></div></div>
+<div class="section"><div class="tablewrap"><table><thead><tr><th>E-mail</th><th>Papel</th><th>Desde</th><th></th></tr></thead><tbody id="teamRows"><tr><td colspan="4" class="muted">Carregando equipe...</td></tr></tbody></table></div></div></div>
+<div class="view" id="account"><div class="eyebrow">Acesso</div><h1 class="title">Minha conta</h1><p class="sub">Você entrou como <b id="accountEmail"></b>.</p>
+<div class="callout forced-only">Você entrou com uma <b>senha temporária</b>. Para continuar, crie uma senha só sua.</div>
+<div class="section card narrow"><div class="sectionhead"><h2>Alterar senha</h2></div><form id="passwordForm"><div class="field" style="margin-bottom:11px"><label for="currentPassword"><span class="forced-only">Senha temporária (a que você recebeu)</span><span class="unforced-only">Senha atual</span></label><input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field" style="margin-bottom:11px"><label for="newPassword">Nova senha</label><input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></div><div class="field" style="margin-bottom:11px"><label for="confirmPassword">Repita a nova senha</label><input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></div><p class="muted" style="margin:0 0 12px">Use pelo menos 8 caracteres, com letras e números.</p><button class="btn" type="submit">Salvar nova senha</button></form><p class="formmsg" id="passwordMsg" role="status" hidden></p></div>
+<p class="muted unforced-only" style="margin-top:18px">Esqueceu a senha? Peça a um dono da operação para gerar uma nova senha temporária no menu Equipe.</p></div>
+</section></main></div><nav class="mobile"><button class="active" data-view="home">▦<br>Início</button><button data-view="estimate">✦<br>Estimar</button><button data-view="boxes">▤<br>Boxes</button><button data-view="history">◷<br>Histórico</button><button class="owner-only" data-view="team">☺<br>Equipe</button></nav>
+<script type="module" src="/src/index.ts"></script><script type="module" src="/src/portal.ts"></script></body></html>

@@ -1,11 +1,17 @@
 // Public customer page: /estimar/ (main operation) or /estimar/?empresa=<operação>. No login; the API opens
 // a session (HttpOnly cookie) that only sees the estimates created in it.
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
+const MAIN_OPERATION = "demo-tenant";
 
 async function start(): Promise<void> {
   const status = $("#status");
   const params = new URLSearchParams(location.search);
-  const tenantId = (params.get("empresa") ?? params.get("operacao") ?? "").trim();
+  let tenantId = (params.get("empresa") ?? params.get("operacao") ?? "").trim();
+  // The main operation answers at plain /estimar/: show one address only.
+  if (tenantId === MAIN_OPERATION) {
+    tenantId = "";
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
   try {
     const response = await fetch("/api/public/v1/sessions", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(tenantId ? { tenantId } : {}),

@@ -32,7 +32,15 @@
 
 ## Acesso da equipe (login)
 
-A página inicial (`https://<seu-domínio>/`) tem um menu com duas entradas: **Estimar meu espaço**, para clientes, sem login, e **Área da equipe**, com o login. O cliente também pode abrir direto `https://<seu-domínio>/estimar/`.
+O site tem três endereços, cada um com uma função:
+
+| Endereço | Para quem | O que é |
+| --- | --- | --- |
+| `https://<seu-domínio>/` | Clientes | Página de apresentação: explica a estimativa por foto ou vídeo e leva para `/estimar/`. A **Área da equipe** fica no rodapé. |
+| `https://<seu-domínio>/estimar/` | Clientes | A estimativa em si, sem login. É este link que a equipe envia. |
+| `https://<seu-domínio>/equipe/` | Equipe | Login e painel: catálogo, histórico, equipe e **Estimar para um cliente** (quando o cliente manda as fotos pelo WhatsApp ou está no balcão). |
+
+`/estimar/?empresa=demo-tenant` é o mesmo que `/estimar/`; a página troca o endereço sozinha para a forma curta. O parâmetro `?empresa=` só será usado quando houver outras operações. Links antigos para `/#entrar` levam para `/equipe/`.
 
 Só o primeiro dono é cadastrado à mão. O resto da equipe é cadastrado pelo próprio portal.
 
@@ -41,7 +49,7 @@ Só o primeiro dono é cadastrado à mão. O resto da equipe é cadastrado pelo 
 3. Entre no portal com o e-mail e a senha. Para sair, use **Sair** no topo.
 4. Para cadastrar a equipe, abra **Equipe** no menu, informe o e-mail e o papel (**Operador** ou **Dono**) e clique em **Adicionar à equipe**. O Boxly cria a conta no Supabase Auth e mostra uma **senha temporária**, junto com uma mensagem pronta para copiar ou enviar por WhatsApp ou e-mail. A senha aparece só nessa hora. Não é preciso abrir o Supabase.
 5. No primeiro acesso, a pessoa entra com a senha temporária e é levada a **Minha conta** para criar uma senha própria. Até fazer isso, ela não acessa mais nada.
-6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Página do cliente**.
+6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Abrir página do cliente**.
 
 No menu **Equipe**, o dono também pode:
 

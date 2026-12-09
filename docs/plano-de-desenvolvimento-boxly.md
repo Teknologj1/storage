@@ -44,7 +44,7 @@ Já existem:
 - Interface e mensagens da API em português; aba do navegador com o nome Boxly e ícone próprio.
 - Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e primeiros donos definidos por `OWNER_EMAILS`.
 - Menu **Equipe** para donos: cadastro com senha temporária, papéis, nova senha e remoção; troca de senha obrigatória no primeiro acesso.
-- Página inicial com menu para cliente (**Estimar meu espaço**) e equipe (**Área da equipe**).
+- Site com três endereços: `/` (página de apresentação para clientes), `/estimar/` (estimativa do cliente) e `/equipe/` (área da equipe).
 - Página pública do cliente (`/estimar/`, ou `/estimar/?empresa=<operação>` para outras operações) com sessão de atendimento de 24 horas.
 - Limites de uso no PostgreSQL (login, sessões, imagens, estimativas e cota diária por operação) e RLS ligado em todas as tabelas.
 

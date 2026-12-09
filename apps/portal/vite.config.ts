@@ -7,9 +7,10 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      // Operator portal (/) and the public customer page (/estimar/?empresa=<operação>).
+      // Sales page (/), public customer page (/estimar/) and team portal (/equipe/).
       input: {
-        portal: fileURLToPath(new URL("./index.html", import.meta.url)),
+        site: fileURLToPath(new URL("./index.html", import.meta.url)),
+        equipe: fileURLToPath(new URL("./equipe/index.html", import.meta.url)),
         estimar: fileURLToPath(new URL("./estimar/index.html", import.meta.url)),
       },
     },
