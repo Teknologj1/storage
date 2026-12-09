@@ -5,12 +5,8 @@
       "root": "apps/api",
       "framework": "fastify",
       "entrypoint": "src/index.ts",
-      "functions": {
-        "src/index.ts": {
-          "maxDuration": 60,
-          "includeFiles": ["migrations/**/*.sql", "package.json"]
-        }
-      },
+      "maxDuration": 60,
+      "includeFiles": ["migrations/**/*.sql", "package.json"],
       "installCommand": "cd ../.. && npx --yes pnpm@10.0.0 install --filter @espaco/api... --frozen-lockfile"
     },
     "portal": {
