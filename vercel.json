@@ -4,10 +4,10 @@
     "api": {
       "root": "apps/api",
       "framework": "fastify",
-      "entrypoint": "dist/index.mjs",
-      "buildCommand": "cd ../.. && npx --yes esbuild@0.25.12 apps/api/src/index.ts --bundle --packages=bundle --platform=node --format=esm --target=node22 --outfile=apps/api/dist/index.mjs",
+      "entrypoint": "src/index.ts",
+      "buildCommand": "cd ../.. && npx --yes esbuild@0.25.12 apps/api/src/runtime.ts --bundle --packages=bundle --platform=node --format=esm --target=node22 --outfile=apps/api/src/index.mjs",
       "functions": {
-        "dist/index.mjs": {
+        "src/index.ts": {
           "includeFiles": "migrations/**/*.sql"
         }
       },
