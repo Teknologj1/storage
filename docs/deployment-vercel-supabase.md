@@ -12,7 +12,7 @@
 
 1. Importe `Teknologj1/storage` como projeto Vercel Services, com a raiz do projeto na raiz do repositório. `vercel.json` define os serviços `api` (Fastify, `apps/api/src/index.ts`) e `portal` (Vite).
 2. Adicione as variáveis em **Settings → Environment Variables** nos ambientes desejados (Production e Preview). Depois de alterar variáveis, faça um **Redeploy**: deploys existentes não recebem os novos valores.
-3. O modo inicial é `VISION_PROVIDER=demo`; a análise OpenAI exige `OPENAI_API_KEY` e configuração explícita.
+3. O modo inicial é `VISION_PROVIDER=demo` (itens de exemplo, sem IA). Para analisar fotos de verdade, veja [IA de visão](#ia-de-visão).
 4. Gere um `CRON_SECRET` longo e aleatório. No plano Hobby, o cron diário chama a limpeza de fotos vencidas. Como a execução é diária, a exclusão física pode ocorrer até cerca de 24 horas após o prazo de retenção de 24 horas; para exclusão mais próxima do prazo, use um plano com cron horário ou um agendador externo.
 5. A rota pública `/api/*` vai para o serviço Fastify; as demais rotas vão para o portal Vite. O cron chama `/api/internal/cleanup`.
 
@@ -22,6 +22,27 @@
 - `src/index.ts` exporta uma função `(req, res)` que repassa a requisição ao Fastify. Não chame `app.listen()` nesse arquivo: o runtime da Vercel intercepta `listen()` e a função ficaria travada.
 - Banco e armazenamento são preparados na primeira requisição que precisa deles. Um erro de configuração não derruba a função; ele aparece em `/api/readyz` e na faixa de status do portal.
 - Para reproduzir o build da Vercel localmente: `npx vercel build` (com o projeto vinculado) gera `.vercel/output/services/api`.
+
+## IA de visão
+
+A análise das fotos usa um destes provedores, escolhido em `VISION_PROVIDER`:
+
+| `VISION_PROVIDER` | Variáveis | Modelo padrão |
+| --- | --- | --- |
+| `demo` | nenhuma | itens de exemplo, sem IA (bom para testar o fluxo) |
+| `openai` | `OPENAI_API_KEY`; opcional `OPENAI_VISION_MODEL` | `gpt-5.4-mini` |
+| `anthropic` | `ANTHROPIC_API_KEY`; opcional `ANTHROPIC_VISION_MODEL` | `claude-opus-5-5` |
+
+Os dois provedores recebem o mesmo pedido (`storage-inventory-3-pt-br`, em `packages/vision-provider/src/prompt.ts`) e devolvem a mesma lista. Para escolher qual usar, rode a comparação com fotos reais descrita em [avaliacao-visao.md](avaliacao-visao.md).
+
+Antes de ligar a IA em produção:
+
+1. **Limite de gasto.** No painel do provedor (Console da Anthropic ou plataforma da OpenAI), defina um limite mensal de gasto para a chave. Revise também `DAILY_ESTIMATE_LIMIT` (padrão 200 estimativas por operação em 24 horas).
+2. **Tempo da função.** Uma análise costuma levar de alguns segundos a cerca de um minuto. O adaptador do Claude espera até 90 s e tenta mais uma vez; o da OpenAI espera até 100 s. Em **Settings → Functions**, confira se a duração máxima da função é de pelo menos 120 s; com Fluid compute ligado (padrão nos projetos novos), o limite padrão costuma ser maior. O `vercel.json` não fixa esse valor. Se a função for encerrada antes, o cliente vê a tela de falha, com **Tentar de novo** e **Preencher a lista à mão**.
+3. **Privacidade.** Preencha os dados da empresa em `/privacidade/` (veja [Privacidade](#privacidade)). O texto do estimador já diz qual provedor analisa as imagens.
+4. **Custo por análise.** Cada análise grava um evento `vision.completed` na auditoria, com provedor, modelo, duração e tokens de entrada e saída. Com isso dá para calcular o gasto real por estimativa.
+
+Se a IA falhar (chave recusada, tempo esgotado, resposta inválida), a API responde 502 `analysis_failed` e o cliente pode tentar de novo ou montar a lista à mão; o cálculo do box funciona do mesmo jeito.
 
 ### Serviços e tráfego
 
@@ -38,7 +59,8 @@ O site tem três endereços, cada um com uma função:
 | --- | --- | --- |
 | `https://<seu-domínio>/` | Clientes | Página de apresentação: explica a estimativa por foto ou vídeo e leva para `/estimar/`. A **Área da equipe** fica no rodapé. |
 | `https://<seu-domínio>/estimar/` | Clientes | A estimativa em si, sem login. É este link que a equipe envia. |
-| `https://<seu-domínio>/equipe/` | Equipe | Login e painel: catálogo, histórico, equipe e **Estimar para um cliente** (quando o cliente manda as fotos pelo WhatsApp ou está no balcão). |
+| `https://<seu-domínio>/equipe/` | Equipe | Login e painel: **Cotações**, catálogo, histórico, equipe, **Operação** e **Estimar para um cliente** (quando o cliente manda as fotos pelo WhatsApp ou está no balcão). |
+| `https://<seu-domínio>/privacidade/` | Todos | Política de privacidade. Fica no rodapé do site e nos textos de aceite do estimador e do pedido de cotação. |
 
 `/estimar/?empresa=demo-tenant` é o mesmo que `/estimar/`; a página troca o endereço sozinha para a forma curta. O parâmetro `?empresa=` só será usado quando houver outras operações. Links antigos para `/#entrar` levam para `/equipe/`.
 
@@ -66,16 +88,33 @@ Como funciona:
 - As contas da equipe são criadas pela API com a Admin API do Supabase Auth, usando `SUPABASE_SECRET_KEY` (ou a `service_role`). A conta já nasce confirmada; o aviso de senha temporária fica em `app_metadata`, que só a chave do servidor altera.
 - Retirar um e-mail de `OWNER_EMAILS` não remove o acesso já concedido. Depois do Redeploy, outro dono pode removê-lo pelo menu **Equipe**.
 - Cada visitante da página pública recebe uma sessão de atendimento de 24 horas, que só enxerga as fotos e estimativas criadas nela. O operador vê todas no histórico.
-- Limites: 8 tentativas de login por e-mail e 20 por endereço a cada 15 minutos; por sessão de cliente, 60 imagens e 6 estimativas por hora (por pessoa da equipe, 400 imagens e 60 estimativas); e no máximo `DAILY_ESTIMATE_LIMIT` estimativas por operação em 24 horas (padrão 200), o que também limita o custo com IA.
+- Limites: 8 tentativas de login por e-mail e 20 por endereço a cada 15 minutos; por sessão de cliente, 60 imagens, 6 estimativas e 5 pedidos de cotação por hora (por endereço, 20 estimativas e 20 pedidos por hora; por pessoa da equipe, 400 imagens e 60 estimativas); e no máximo `DAILY_ESTIMATE_LIMIT` estimativas por operação em 24 horas (padrão 200), o que também limita o custo com IA.
 - Todas as tabelas têm Row Level Security ligado e nenhuma política. Assim, a Data API do Supabase (chave publishable/anon) não lê nem altera nada; a API conecta como dona das tabelas e não é afetada.
+
+## Cotações e Operação
+
+Depois do resultado, o cliente pode clicar em **Solicitar cotação**: informa nome, WhatsApp e, se quiser, e-mail, e autoriza o contato. Ele recebe um código no formato `BX-XXXX` e, se a operação tiver WhatsApp cadastrado, o botão **Abrir WhatsApp** com uma mensagem pronta (código, box indicado, volume e área). Pedir de novo para a mesma estimativa devolve o mesmo código.
+
+1. **Operação** (só donos): cadastre o nome que o cliente vê e o WhatsApp de atendimento. Sem WhatsApp, o cliente recebe só o código e a equipe chama pelo número que ele informou.
+2. **Cotações**: lista os pedidos, com o número de novos no menu e na Visão geral. Dá para buscar pelo código, nome ou telefone, filtrar pela situação e abrir o detalhe com fotos, itens, área, volume e box. No detalhe, **Responder no WhatsApp** abre a conversa com o cliente; a situação (nova, em atendimento, cotação enviada, fechada, perdida) e as observações ficam salvas para a equipe.
+
+Prazos:
+
+- As fotos de uma estimativa **com cotação pedida** ficam guardadas por **30 dias**; as demais são excluídas em 24 horas.
+- Os pedidos marcados como **fechada** ou **perdida** são apagados 12 meses depois da última alteração, pela mesma limpeza diária.
+
+## Privacidade
+
+A página `/privacidade/` está pronta, mas tem quatro campos em destaque para preencher em `apps/portal/privacidade/index.html`: razão social, CNPJ e o e-mail do responsável (duas vezes). Antes de publicar, a política deve ser revisada por quem responde juridicamente pela empresa. Se os prazos mudarem, atualize a página junto com o código.
 
 ## Verificar o deploy
 
 1. `https://<seu-domínio>/api/healthz` deve responder `{"status":"ok",...}`. Isso confirma que a função carrega.
 2. `https://<seu-domínio>/api/readyz` deve responder `"status":"ready"`. Se responder 503, `error.code` e `error.message` dizem o que corrigir, e `config` mostra quais variáveis a função enxerga (apenas presente/ausente, nunca o valor).
 3. Abra o portal: deve aparecer a tela **Entrar**. Depois do login, a faixa deve mostrar **API conectada**. Se a API estiver fora, a tela de login mostra o mesmo motivo do `/api/readyz`.
-4. Faça uma estimativa com duas fotos de teste e confirme os itens.
-5. Abra o link de atendimento numa janela anônima e repita a estimativa como cliente. Ela aparece no histórico do operador.
+4. Faça uma estimativa com duas fotos de teste e confirme os itens. Com a IA ligada, o aviso do estimador deve citar o provedor (OpenAI ou Anthropic).
+5. Abra o link de atendimento numa janela anônima, no celular, e repita a estimativa como cliente. Ela aparece no histórico do operador.
+6. Ainda como cliente, peça uma cotação. Confira o código, o botão **Abrir WhatsApp** e se o pedido aparece em **Cotações**, com as fotos.
 
 ### Problemas comuns
 
@@ -90,6 +129,8 @@ Como funciona:
 | `storage_unauthorized` | A chave foi recusada. Use a Secret key (`sb_secret_...`) ou a `service_role`, nunca a publishable/anon. |
 | `storage_bucket_public` | Torne o bucket privado no Supabase Storage. |
 | `openai_key_missing` | Cadastre `OPENAI_API_KEY` ou volte `VISION_PROVIDER` para `demo`. |
+| `anthropic_key_missing` | Cadastre `ANTHROPIC_API_KEY` ou volte `VISION_PROVIDER` para `demo`. |
+| `analysis_failed` (502 numa estimativa) | A IA não respondeu a tempo ou recusou a chave. Veja nos logs da função a mensagem do provedor; confira a chave, o limite de gasto e a duração máxima da função. |
 | `auth_key_rejected` | O Supabase Auth recusou a chave. Confira `SUPABASE_SECRET_KEY` ou `SUPABASE_PUBLISHABLE_KEY`. |
 | `auth_unreachable` | A API não alcançou o Supabase Auth. Confira `SUPABASE_URL`. |
 | `auth_admin_rejected` | O Supabase recusou a chave de administrador ao criar ou alterar contas da equipe. `SUPABASE_SECRET_KEY` precisa ser a Secret key (`sb_secret_...`) ou a `service_role`, não a publishable. |
@@ -106,7 +147,7 @@ No login:
 ## Limites e segurança antes de produção
 
 - O bucket precisa ser privado. Fotos ficam no bucket; o banco guarda hashes e chaves de objeto.
-- O portal exige login da equipe e isola os dados por operação; a página pública usa sessões de atendimento com limites de uso. Antes de tráfego real ainda faltam: gestão da equipe pelo portal (convites e papéis), recuperação de senha, política de privacidade publicada e exclusão das fotos pelo próprio cliente.
+- O portal exige login da equipe e isola os dados por operação; a página pública usa sessões de atendimento com limites de uso. Ainda não há recuperação de senha por e-mail (um dono gera uma nova senha no menu **Equipe**) nem exclusão das fotos pelo próprio cliente (o pedido chega pelo e-mail do responsável indicado na política).
 - O limite por imagem no handler Vercel é 4 MB. O portal reduz no navegador fotos maiores que 3 MB, e vídeos são reduzidos a quadros antes do upload.
-- A limpeza remove arquivos cuja expiração de 24 horas venceu; configure `CRON_SECRET` na Vercel para autorizar a chamada do cron.
-- O adaptador de visão padrão é demonstrativo; a análise não é medição calibrada.
+- A limpeza remove os arquivos vencidos (24 horas, ou 30 dias com cotação pedida) e os pedidos encerrados há mais de 12 meses; configure `CRON_SECRET` na Vercel para autorizar a chamada do cron.
+- A IA estima medidas a partir das fotos; não é medição calibrada. Por isso o cliente confere a lista antes do resultado, e a equipe confirma o box no atendimento.

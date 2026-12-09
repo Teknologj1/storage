@@ -15,7 +15,7 @@ import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, ty
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.5.0";
+export const API_VERSION = "0.6.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;

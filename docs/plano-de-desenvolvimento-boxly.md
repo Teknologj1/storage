@@ -17,14 +17,16 @@ O produto está sendo construído como aplicação independente. Conexões com s
 1. Inicia uma estimativa e aceita o processamento da mídia.
 2. Envia fotos ou um vídeo pelo celular.
 3. Recebe uma lista preliminar de objetos, quantidades e dimensões.
-4. Corrige o que a análise visual não identificou bem.
+4. Corrige o que a análise visual não identificou bem: muda medidas e quantidades, inclui e remove itens. Se a análise falhar, monta a lista à mão.
 5. Consulta o volume, a área de piso estimada, a confiança e a sugestão de box.
+6. Pede cotação com nome e WhatsApp, recebe um código `BX-XXXX` e fala com a operação pelo WhatsApp.
 
 ### Operador do self-storage
 
 1. Configura os boxes com medidas internas, dimensões da porta e disponibilidade.
 2. Consulta estimativas e histórico.
-3. Usa o resultado como apoio ao atendimento e à locação.
+3. Recebe os pedidos em **Cotações**, abre o detalhe com fotos e itens, responde pelo WhatsApp e registra a situação.
+4. Usa o resultado como apoio ao atendimento e à locação.
 
 O operador entra com e-mail e senha. A operação (tenant) de cada requisição vem do login, e o cliente usa um link de atendimento sem login, numa sessão que só enxerga as próprias estimativas.
 
@@ -36,17 +38,20 @@ Já existem:
 - API REST Fastify para upload de imagens, catálogo, estimativas, revisão e auditoria.
 - Persistência PostgreSQL e adaptação para Supabase Storage privado.
 - Vídeos de até 60 segundos processados no navegador, com amostragem de até oito quadros JPEG. O backend recebe os quadros como imagens; não armazena o vídeo original.
-- Provedor de visão demonstrativo como padrão e adaptador OpenAI opcional.
+- Análise por IA com dois adaptadores, OpenAI e Anthropic (Claude), que usam o mesmo pedido (`storage-inventory-3-pt-br`) com tamanhos típicos de móveis e âncoras de escala. O modo `demo` continua como padrão para testes.
+- Script de comparação dos provedores com casos reais (`pnpm avaliar-visao`): box certo, erro de volume e área, itens faltando ou sobrando, tempo e custo.
 - Cálculo determinístico de volume e área com versão do algoritmo.
-- Revisão humana antes de apresentar a recomendação final.
+- Revisão humana antes de apresentar a recomendação final, com inclusão e remoção de itens, sugestão de medidas típicas e preenchimento à mão quando a IA falha.
 - Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
 - Interface e mensagens da API em português; aba do navegador com o nome Boxly e ícone próprio.
 - Login da equipe pelo Supabase Auth (via API, cookies HttpOnly), acesso por operação em `tenant_members` e primeiros donos definidos por `OWNER_EMAILS`.
 - Menu **Equipe** para donos: cadastro com senha temporária, papéis, nova senha e remoção; troca de senha obrigatória no primeiro acesso.
-- Site com três endereços: `/` (página de apresentação para clientes), `/estimar/` (estimativa do cliente) e `/equipe/` (área da equipe).
+- Site com quatro endereços: `/` (página de apresentação para clientes), `/estimar/` (estimativa e pedido de cotação), `/equipe/` (área da equipe) e `/privacidade/` (política de privacidade).
+- Pedido de cotação (versão simples da Fase 3): código `BX-XXXX`, WhatsApp da operação com mensagem pronta, fila **Cotações** no painel e tela **Operação** para o nome e o WhatsApp.
 - Página pública do cliente (`/estimar/`, ou `/estimar/?empresa=<operação>` para outras operações) com sessão de atendimento de 24 horas.
-- Limites de uso no PostgreSQL (login, sessões, imagens, estimativas e cota diária por operação) e RLS ligado em todas as tabelas.
+- Limites de uso no PostgreSQL (login, sessões, imagens, estimativas, pedidos de cotação e cota diária por operação) e RLS ligado em todas as tabelas.
+- Auditoria do custo da IA: cada análise grava duração e tokens.
 
 A implantação da API foi revisada em 9 de dezembro de 2026. Três falhas impediam a API de funcionar na Vercel:
 
@@ -79,10 +84,10 @@ A API fica pública sob `/api/*`; o portal recebe as demais rotas. O portal cham
 - A API aceita de duas a oito referências de imagem por estimativa.
 - Limite por imagem na Vercel: 4 MB.
 - Vídeo de entrada: até 60 segundos; o navegador extrai até oito quadros para análise.
-- Retenção pretendida da mídia: 24 horas; a limpeza na Vercel depende do cron configurado e da variável `CRON_SECRET`.
+- Retenção da mídia: 24 horas, ou 30 dias quando o cliente pede cotação. Pedidos de cotação fechados ou perdidos são apagados 12 meses depois. A limpeza na Vercel depende do cron configurado e da variável `CRON_SECRET`.
 - A recomendação usa o catálogo configurado, incluindo dimensões de porta e disponibilidade.
 - A confiança depende da qualidade e variedade das imagens e da existência de escala. Uma imagem comum não mede profundidade e dimensões absolutas com precisão garantida.
-- O modo demo não produz medição real. O adaptador de IA precisa ser ativado e avaliado com dados de referência antes de uso comercial.
+- O modo demo não produz medição real. Os adaptadores de IA precisam ser ativados e comparados com casos reais antes de escolher o padrão.
 
 ## 6. API disponível
 
@@ -99,7 +104,10 @@ Prefixo público: `/api`.
 - `GET /v1/estimates/{id}`: consultar resultado.
 - `GET /v1/estimates/{id}/audit`: consultar eventos de auditoria.
 - `POST /public/v1/sessions`: abrir atendimento na página pública; `/public/v1/uploads`, `/public/v1/estimates`, `/public/v1/estimates/{id}` e `/public/v1/estimates/{id}/review` repetem o fluxo para o cliente.
-- `GET /internal/cleanup`: limpeza autenticada pelo cron (fotos, sessões vencidas e janelas de limite).
+- `POST /public/v1/estimates/{id}/quote`: o cliente pede cotação e recebe o código e o link do WhatsApp.
+- `GET /v1/quotes`, `GET /v1/quotes/{id}`, `PATCH /v1/quotes/{id}` e `GET /v1/quotes/{id}/photos/{assetId}`: fila de cotações da equipe.
+- `GET /v1/tenant` e `PUT /v1/tenant` (donos): nome e WhatsApp da operação.
+- `GET /internal/cleanup`: limpeza autenticada pelo cron (fotos, sessões vencidas, janelas de limite e pedidos encerrados há mais de 12 meses).
 
 O contrato detalhado está em [openapi.yaml](openapi.yaml).
 
@@ -115,8 +123,9 @@ As variáveis abaixo são nomes de configuração. Os valores secretos devem per
 - `OWNER_EMAILS`: primeiros donos da operação principal (o restante da equipe é cadastrado pelo menu Equipe).
 - `DAILY_ESTIMATE_LIMIT` (opcional): estimativas por operação em 24 horas (padrão 200).
 - `LOCAL_AUTH_PASSWORD`: apenas no desenvolvimento local sem Supabase.
-- `VISION_PROVIDER`: `demo` ou `openai`.
-- `OPENAI_API_KEY`, `OPENAI_VISION_MODEL`: necessários quando o provedor OpenAI estiver ativo.
+- `VISION_PROVIDER`: `demo`, `openai` ou `anthropic`.
+- `OPENAI_API_KEY`, `OPENAI_VISION_MODEL`: provedor OpenAI.
+- `ANTHROPIC_API_KEY`, `ANTHROPIC_VISION_MODEL`: provedor Anthropic (Claude).
 - `ALLOWED_ORIGINS`: origens de navegador aceitas.
 - `CRON_SECRET`: autenticação do endpoint de limpeza.
 - `UPLOAD_DIR`: diretório de mídia no ambiente local.
@@ -136,7 +145,7 @@ O esquema PostgreSQL é aplicado automaticamente a partir de `apps/api/src/schem
 
 Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à API, faz upload, estimativa e revisão.
 
-### Fase 1 — tornar seguro o piloto com clientes (em andamento)
+### Fase 1 — tornar seguro o piloto com clientes (quase concluída)
 
 - [x] Implementar login para operadores e sessão para clientes.
 - [x] Derivar o tenant da identidade autenticada; parar de aceitar tenant como autorização implícita no request.
@@ -147,13 +156,16 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 - [x] Troca de senha obrigatória no primeiro acesso e **Minha conta → Alterar senha** para todos.
 - [ ] Configurar envio de e-mail próprio (SMTP) no Supabase. É pré-requisito da recuperação de senha da equipe e do código de acesso do cliente (Fase 3).
 - [ ] Recuperação de senha por e-mail, sem depender de um dono.
-- [ ] Definir consentimento, retenção e exclusão para fotos e quadros de vídeo, incluindo exclusão imediata pelo cliente. Incluir o prazo de guarda das fotos de estimativas com cotação solicitada (hoje todas são excluídas em 24 horas) e dos dados de contato do cliente (Fase 3).
-- [ ] Revisar CORS, segredos, logs e política de privacidade; publicar a política na página do cliente.
-- [ ] Permitir renomear a operação e criar novas operações pelo portal.
+- [x] Definir consentimento e retenção: fotos 24 horas, ou 30 dias com cotação pedida; contatos até 12 meses depois de a cotação ser fechada ou perdida.
+- [ ] Exclusão imediata das fotos pelo próprio cliente (hoje o pedido chega pelo e-mail do responsável indicado na política).
+- [x] Publicar a política de privacidade (`/privacidade/`), com link no rodapé, no aceite do estimador e no pedido de cotação.
+- [ ] Preencher razão social, CNPJ e e-mail do responsável na política e obter a revisão jurídica.
+- [x] Renomear a operação pelo portal (menu **Operação**, só donos).
+- [ ] Criar novas operações pelo portal.
 
 **Pronto quando:** um tenant não consegue consultar ou alterar registros de outro; segredos não chegam ao navegador; o ciclo de mídia e consentimento está documentado e verificável.
 
-### Fase 2 — validar qualidade da estimativa
+### Fase 2 — validar qualidade da estimativa (em andamento)
 
 - Criar conjunto autorizado de fotos e inventários medidos.
 - Definir protocolo de captura com múltiplas vistas e referência de escala.
@@ -164,7 +176,45 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 
 **Pronto quando:** métricas de erro e limites de uso estão documentados, e estimativas incertas são encaminhadas para revisão sem prometer precisão instrumental.
 
-### Fase 3 — validar o fluxo comercial
+Situação em 9 de dezembro de 2026:
+
+- [x] Pedido v3 com tamanhos típicos, âncoras de escala (porta ≈ 2,1 m, tomada ≈ 0,3 m do chão, degrau), junção do mesmo item visto em várias fotos, móveis desmontáveis e regra de empilhável.
+- [x] Dicas de captura no estimador: 2 a 8 fotos, cômodo inteiro, porta ou móvel conhecido no quadro, boa luz, vídeo devagar.
+- [x] Adaptador Claude ao lado do OpenAI, com o mesmo pedido e o mesmo formato de resposta.
+- [x] Script de comparação (`pnpm avaliar-visao`, passo a passo em [avaliacao-visao.md](avaliacao-visao.md)).
+- [ ] Juntar de 5 a 10 casos reais (fotos e lista medida) e rodar a comparação com as chaves dos dois provedores.
+- [ ] Escolher o provedor e o modelo padrão pela qualidade e pelo custo medidos.
+- [ ] Decidir, com os mesmos casos, se o empilhamento passa a reduzir a área de piso (hoje o cálculo é conservador).
+
+### Fase 2b — medição 3D (só se o gatilho for atingido)
+
+Em 9 de dezembro de 2026 foram avaliadas técnicas de medição 3D: SAM 2 (segmentação), Depth Anything V2 e Metric3D (profundidade), marcadores ArUco e folha A4, LiDAR, reconstrução 3D (SLAM3R, CUT3R, MASt3R, Gaussian Splatting, Nerfstudio), WebRTC com GPU e Open3D.
+
+**Decisão: não integrar agora.**
+
+- **O erro principal é de interpretação, não de medida.** O cliente escolhe entre poucos tamanhos de box, e cada degrau é 30–50% maior que o anterior, então ±15–20% no volume total já basta. O erro grande vem de itens fora das fotos (dentro de armários, em outros cômodos), do que vira caixa depois, de móveis desmontados, do empilhamento e de itens contados duas vezes. Isso um modelo multimodal resolve; segmentação e profundidade, não.
+- **Atrito.** Exigir marcador ou folha A4, ou tocar em cada objeto, derruba a conversão. Uma mudança tem de 20 a 60 itens.
+- **Infraestrutura.** O pipeline pede um backend Python com GPU, ligado sempre ou com partida a frio de 10–60 s, fora da Vercel. Tempo real não é necessário: um resultado em menos de um minuto basta.
+- **Licenças.** Vários desses modelos não permitem uso comercial: DUSt3R/MASt3R e derivados (CC BY-NC-SA), Depth Anything V2 Base/Large e o Gaussian Splatting original. SAM 2 e Depth Anything V2 Small são Apache 2.0. Confira a licença antes de qualquer uso.
+
+**Gatilho:** se, nos casos reais da Fase 2, o box indicado errar em mais de cerca de 20% dos casos **e** o erro vier das medidas dos itens (não de itens faltando), abre-se um teste separado:
+
+- "Medir item grande", opcional, com folha A4 como referência de escala.
+- SAM 2 + Depth Anything V2 Small ou Metric3D, sob demanda em GPU cobrada por uso (Modal, RunPod ou Replicate), fora do tempo real e só nas fotos escolhidas.
+
+Para precisão alta de verdade, o caminho futuro é um **app nativo com LiDAR** (iPhone Pro, ARKit RoomPlan/Object Capture), não o navegador. Sem marcador obrigatório e sem GPU própria no MVP.
+
+### Fase 3 — validar o fluxo comercial (versão simples entregue)
+
+Versão simples, entregue em 9 de dezembro de 2026:
+
+- [x] Botão **Solicitar cotação** depois do resultado: nome, WhatsApp, e-mail opcional e autorização de contato. Sem cadastro nem senha.
+- [x] Código `BX-XXXX` (sem letras e números parecidos), único por operação; pedir de novo devolve o mesmo código.
+- [x] WhatsApp da operação com mensagem pronta (código, box, volume e área), cadastrado em **Operação**.
+- [x] Fila **Cotações** no painel: número de novos no menu e na Visão geral, busca por código, nome ou telefone, filtro por situação, detalhe com fotos, itens e box, resposta pelo WhatsApp, situação e observações.
+- [x] Fotos das estimativas com cotação guardadas por 30 dias.
+
+Ficam para depois: o código por e-mail (depende do SMTP) e a **Minha área**, descritos abaixo.
 
 Solicitação de cotação e área do cliente (decidido em 9 de dezembro de 2026):
 
@@ -205,12 +255,24 @@ Demais itens:
 ## 9. Decisões e itens fora do escopo atual
 
 - O modelo permanece independente; não há conexão ativa com sistemas de terceiros.
-- O portal/API ainda não devem ser usados com dados reais até autenticação e autorização por tenant estarem prontas.
+- Autenticação e autorização por operação estão prontas. Antes de usar com dados reais, falta preencher e revisar a política de privacidade e configurar a IA (veja a seção 10).
 - A IA fornece estimativas visuais, não medições certificadas.
-- Cliente: identificação por código no e-mail (sem senha), pedida só ao solicitar cotação; a estimativa continua sem cadastro. Decidido em 9 de dezembro de 2026; implementação na Fase 3.
-- Solicitação de cotação: registra na fila do painel e abre o WhatsApp da empresa com o código da consulta. Implementação na Fase 3.
+- Cliente: identificação por código no e-mail (sem senha), pedida só ao solicitar cotação; a estimativa continua sem cadastro. Decidido em 9 de dezembro de 2026; fica para depois do MVP, junto com o SMTP.
+- Solicitação de cotação: registra na fila do painel e abre o WhatsApp da empresa com o código da consulta. Versão simples (nome e WhatsApp, sem código por e-mail) entregue em 9 de dezembro de 2026.
+- Fotos de estimativas com cotação pedida: 30 dias. Contatos: até 12 meses depois de a cotação ser fechada ou perdida. Decidido em 9 de dezembro de 2026.
 - O vídeo é convertido em quadros no cliente; análise direta de vídeo no backend não está no escopo atual.
-- A escolha final do provedor visual, modelo e preço por análise depende de avaliação de qualidade, custo e privacidade.
+- Provedor visual: OpenAI e Claude ficam disponíveis; o padrão será escolhido pela comparação com casos reais (qualidade e custo). Decidido em 9 de dezembro de 2026.
+- Medição 3D (SAM 2, profundidade, marcadores, reconstrução, GPU própria): fora do MVP; só com o gatilho da Fase 2b.
+
+## 10. Colocar o MVP em produção
+
+1. Juntar de 5 a 10 casos reais e rodar `pnpm avaliar-visao` com as chaves da OpenAI e da Anthropic. Escolher o provedor e o modelo padrão.
+2. Na Vercel: `VISION_PROVIDER`, a chave e o modelo escolhidos; revisar `DAILY_ESTIMATE_LIMIT`; conferir em **Settings → Functions** a duração máxima da função (pelo menos 120 s). No painel do provedor, definir um limite mensal de gasto.
+3. Preencher razão social, CNPJ e e-mail do responsável em `apps/portal/privacidade/index.html` e obter a revisão jurídica.
+4. No painel: cadastrar o catálogo real de boxes e preencher **Operação** (nome e WhatsApp).
+5. Teste completo no celular, em produção, com fotos reais: estimativa → cotação → **Cotações** no painel → resposta pelo WhatsApp.
+
+O passo a passo de configuração está em [deployment-vercel-supabase.md](deployment-vercel-supabase.md).
 
 ## Referências internas
 
@@ -218,3 +280,5 @@ Demais itens:
 - [Arquitetura](architecture.md)
 - [Deploy Vercel e Supabase](deployment-vercel-supabase.md)
 - [Contrato OpenAPI](openapi.yaml)
+- [Avaliação da IA de visão](avaliacao-visao.md)
+- [Identidade visual](identidade-visual.md)

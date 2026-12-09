@@ -13,39 +13,44 @@ Requer Node.js 22+, pnpm 10+ e Docker Desktop.
 3. Instale dependências com pnpm install.
 4. Rode pnpm dev.
 5. Abra http://127.0.0.1:5173/equipe/ e entre com o e-mail de `OWNER_EMAILS` e a senha de `LOCAL_AUTH_PASSWORD` (valores do .env.example).
-6. O site tem três endereços: `/` (página de apresentação para clientes), `/estimar/` (estimativa do cliente, sem login) e `/equipe/` (área da equipe).
+6. O site tem quatro endereços: `/` (página de apresentação para clientes), `/estimar/` (estimativa e pedido de cotação, sem login), `/equipe/` (área da equipe) e `/privacidade/` (política de privacidade).
 
 A API fica em http://127.0.0.1:4100. O tenant demo inclui boxes de exemplo. O portal chama `/api`; no modo local, o Vite encaminha essas chamadas para a API.
 
-Verificações: `pnpm typecheck` confere os tipos de todos os pacotes e `pnpm test` roda os testes da API e do cálculo de recomendação. Com `TEST_DATABASE_URL` apontando para um banco PostgreSQL descartável (nome com "test"), `pnpm test` também roda os testes de integração: login, isolamento entre operações, sessão do cliente, gestão da equipe e limites.
+Verificações: `pnpm typecheck` confere os tipos de todos os pacotes e `pnpm test` roda os testes da API e do cálculo de recomendação. Com `TEST_DATABASE_URL` apontando para um banco PostgreSQL descartável (nome com "test"), `pnpm test` também roda os testes de integração: login, isolamento entre operações, sessão do cliente, gestão da equipe, limites e pedidos de cotação.
 
-Para habilitar o adaptador OpenAI, configure VISION_PROVIDER=openai e OPENAI_API_KEY no arquivo apps/api/.env. O nome do modelo é configurável em OPENAI_VISION_MODEL. Nesse modo, as fotos são enviadas ao provedor para análise; obtenha consentimento do cliente e configure as políticas de tratamento antes de usar.
+Para analisar fotos com IA, configure no arquivo apps/api/.env `VISION_PROVIDER=openai` com `OPENAI_API_KEY`, ou `VISION_PROVIDER=anthropic` com `ANTHROPIC_API_KEY`. Os modelos são configuráveis em `OPENAI_VISION_MODEL` e `ANTHROPIC_VISION_MODEL`. Nesses modos, as fotos são enviadas ao provedor para análise; o estimador pede o consentimento do cliente e nomeia o provedor.
+
+Para comparar os dois provedores com fotos reais e medidas conhecidas, use `pnpm avaliar-visao` (casos na pasta `eval/`, que não vai para o Git). O passo a passo está em [`docs/avaliacao-visao.md`](docs/avaliacao-visao.md).
 
 ## Módulos
 
-- apps/portal: portal da equipe (login, equipe, catálogo, fluxo de fotos, revisão e histórico) e página pública do cliente em `/estimar/`.
-- apps/api: API Fastify em `/api/*`, upload, persistência e auditoria.
-- packages/estimation: cálculo determinístico de volume/área e recomendação.
-- packages/vision-provider: interface de provedores, fixture demo e adaptador OpenAI.
+- apps/portal: portal da equipe (login, cotações, equipe, operação, catálogo, fluxo de fotos, revisão e histórico), página pública do cliente em `/estimar/` e política em `/privacidade/`.
+- apps/api: API Fastify em `/api/*`, upload, persistência, pedidos de cotação e auditoria. `apps/api/scripts/avaliar-visao.ts` compara os provedores de IA.
+- packages/estimation: cálculo determinístico de volume/área, recomendação e tabela de tamanhos típicos de itens.
+- packages/vision-provider: interface de provedores, pedido compartilhado (`prompt.ts`), fixture demo e adaptadores OpenAI e Anthropic (Claude).
 - packages/audit: contrato para trilha auditável.
 - apps/api/src/schema.ts: esquema PostgreSQL aplicado na inicialização; apps/api/migrations/001_init.sql é a cópia para o SQL Editor do Supabase.
 - vercel.json: serviços Vercel separados para API Fastify e portal Vite, com roteamento pelo mesmo domínio.
-- docs/deployment-vercel-supabase.md: configuração do Supabase e da Vercel.
+- docs/deployment-vercel-supabase.md: configuração do Supabase e da Vercel, IA de visão, cotações e privacidade.
+- docs/avaliacao-visao.md: como comparar os provedores de IA com casos reais.
+- docs/plano-de-desenvolvimento-boxly.md: plano por fases e o que já foi entregue.
 
 ## Fluxo
 
 1. O operador cadastra dimensões internas, porta e disponibilidade dos boxes.
 2. O cliente autoriza o uso de fotos ou vídeos. Vídeos de até 60 segundos são amostrados no navegador em até oito quadros JPEG; só os quadros são enviados à API. Fotos aceitas: JPEG, PNG ou WebP.
 3. Localmente, imagens ficam no disco por até 24 horas. Na Vercel, são salvas em bucket privado do Supabase Storage; a API registra hash, tamanho e tenant.
-4. O provedor visual sugere itens e dimensões. O cliente pode corrigir quantidade e medidas.
+4. O provedor visual sugere itens e dimensões. O cliente pode corrigir quantidade e medidas, incluir e remover itens. Se a IA falhar, ele tenta de novo ou monta a lista à mão.
 5. O motor versionado calcula volume/área e compara as restrições do catálogo.
 6. O resultado e as alterações de inventário são registrados na auditoria.
+7. O cliente pode pedir cotação: recebe um código `BX-XXXX` e o link do WhatsApp da operação. O pedido aparece em **Cotações** no painel, com fotos (guardadas por 30 dias), itens e box.
 
 ## Estado da implementação
 
-O fluxo de upload e persistência está estruturado, e o adaptador OpenAI é opcional. O modo padrão é demonstrativo e retorna itens fixos. O adaptador visual não é uma medição validada; recomendações precisam ser avaliadas com inventários medidos antes de uso comercial.
+O fluxo completo está pronto: fotos ou vídeo, análise por IA (OpenAI ou Claude), conferência da lista, box indicado, pedido de cotação e atendimento pelo painel. O modo padrão (`demo`) retorna itens fixos, para testar sem custo. A análise por IA não é uma medição validada; antes de escolher o provedor padrão, compare os dois com inventários medidos (`pnpm avaliar-visao`).
 
-A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. A equipe entra com e-mail e senha (Supabase Auth via API) e só acessa a própria operação; os clientes usam o link de atendimento, com sessão própria e limites de uso. O primeiro dono vem de `OWNER_EMAILS`; o restante da equipe é cadastrado no menu **Equipe**, com senha temporária e troca obrigatória no primeiro acesso. Antes de tráfego real ainda faltam recuperação de senha por e-mail e a política de privacidade publicada.
+A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. A equipe entra com e-mail e senha (Supabase Auth via API) e só acessa a própria operação; os clientes usam o link de atendimento, com sessão própria e limites de uso. O primeiro dono vem de `OWNER_EMAILS`; o restante da equipe é cadastrado no menu **Equipe**, com senha temporária e troca obrigatória no primeiro acesso. A política de privacidade está em `/privacidade/`, com os dados da empresa ainda por preencher. Ainda falta recuperação de senha por e-mail.
 
 ## Precisão e calibração
 
