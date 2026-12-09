@@ -1,6 +1,7 @@
 {
   "name": "espaco-certo",
   "private": true,
+  "type": "module",
   "version": "0.1.0",
   "packageManager": "pnpm@10.0.0",
   "scripts": {
