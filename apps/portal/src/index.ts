@@ -136,6 +136,13 @@ class SpaceEstimatorElement extends HTMLElement {
     return this.getAttribute("privacy-url") ?? "/privacidade/";
   }
 
+  // The page can set privacy-url after the links are drawn (another operation's policy).
+  static get observedAttributes(): string[] { return ["privacy-url"]; }
+  attributeChangedCallback(name: string): void {
+    if (name !== "privacy-url") return;
+    for (const link of this.root.querySelectorAll<HTMLAnchorElement>(".privacylink")) link.href = this.privacyUrl();
+  }
+
   private api(path: string): string {
     return (this.getAttribute("api-base") ?? "").replace(/\/$/, "") + path;
   }

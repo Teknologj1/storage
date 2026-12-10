@@ -32,6 +32,7 @@ Para comparar os dois provedores com fotos reais e medidas conhecidas, use `pnpm
 - packages/audit: contrato para trilha auditável.
 - apps/api/src/schema.ts: esquema PostgreSQL aplicado na inicialização; apps/api/migrations/001_init.sql é a cópia para o SQL Editor do Supabase.
 - vercel.json: serviços Vercel separados para API Fastify e portal Vite, com roteamento pelo mesmo domínio.
+- docs/passo-a-passo-producao.md: passo a passo, em linguagem simples, para ligar a IA e colocar o MVP em produção.
 - docs/deployment-vercel-supabase.md: configuração do Supabase e da Vercel, IA de visão, cotações e privacidade.
 - docs/avaliacao-visao.md: como comparar os provedores de IA com casos reais.
 - docs/plano-de-desenvolvimento-boxly.md: plano por fases e o que já foi entregue.
@@ -50,7 +51,7 @@ Para comparar os dois provedores com fotos reais e medidas conhecidas, use `pnpm
 
 O fluxo completo está pronto: fotos ou vídeo, análise por IA (OpenAI ou Claude), conferência da lista, box indicado, pedido de cotação e atendimento pelo painel. O modo padrão (`demo`) retorna itens fixos, para testar sem custo. A análise por IA não é uma medição validada; antes de escolher o provedor padrão, compare os dois com inventários medidos (`pnpm avaliar-visao`).
 
-A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. A equipe entra com e-mail e senha (Supabase Auth via API) e só acessa a própria operação; os clientes usam o link de atendimento, com sessão própria e limites de uso. O primeiro dono vem de `OWNER_EMAILS`; o restante da equipe é cadastrado no menu **Equipe**, com senha temporária e troca obrigatória no primeiro acesso. A política de privacidade está em `/privacidade/`, com os dados da empresa ainda por preencher. Ainda falta recuperação de senha por e-mail.
+A auditoria registra hashes, versão de algoritmo, provedor/modelo, versão do prompt e correções. A limpeza local roda de hora em hora; no plano Hobby da Vercel, a limpeza é diária e a exclusão física pode atrasar até cerca de 24 horas após o prazo de retenção. A equipe entra com e-mail e senha (Supabase Auth via API) e só acessa a própria operação; os clientes usam o link de atendimento, com sessão própria e limites de uso. O primeiro dono vem de `OWNER_EMAILS`; o restante da equipe é cadastrado no menu **Equipe**, com senha temporária e troca obrigatória no primeiro acesso. A política de privacidade está em `/privacidade/` e lê razão social, CNPJ e e-mail de privacidade da tela **Operação** do painel. Ainda falta recuperação de senha por e-mail.
 
 ## Precisão e calibração
 

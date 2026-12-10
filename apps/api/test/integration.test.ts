@@ -379,6 +379,41 @@ test("operation settings: owners set the name and WhatsApp; quote links open the
   await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", whatsapp: "" } });
 });
 
+test("privacy data: owners fill legal name, CNPJ and e-mail in Operação; the public policy page reads them", { skip }, async () => {
+  const owner = quoteOwner;
+  const before = await app.inject({ method: "GET", url: "/api/public/v1/privacy" });
+  assert.equal(before.statusCode, 200, before.body);
+  assert.deepEqual(before.json(), { name: "Operação de demonstração", legalName: null, cnpj: null, privacyEmail: null, whatsapp: null });
+  const put = (payload: object) => app.inject({
+    method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", whatsapp: "", ...payload },
+  });
+  assert.equal((await put({ cnpj: "11.222.333/0001-82" })).json().error, "invalid_cnpj");
+  assert.equal((await put({ cnpj: "00000000000000" })).json().error, "invalid_cnpj");
+  assert.equal((await put({ privacyEmail: "sem-arroba" })).json().error, "invalid_privacy_email");
+  assert.equal((await put({ legalName: "X" })).json().error, "invalid_legal_name");
+  assert.equal((await put({ cnpj: 123 })).statusCode, 400);
+
+  // Alphanumeric CNPJ (issued since July 2026), typed without punctuation and in lower case.
+  const saved = await put({ legalName: "  Guarda Bem  Self Storage Ltda. ", cnpj: "12abc34501de35", privacyEmail: " Privacidade@GuardaBem.com.br " });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const { legalName, cnpj, privacyEmail } = saved.json();
+  assert.deepEqual({ legalName, cnpj, privacyEmail }, { legalName: "Guarda Bem Self Storage Ltda.", cnpj: "12.ABC.345/01DE-35", privacyEmail: "privacidade@guardabem.com.br" });
+  // A request that leaves the fields out keeps them.
+  assert.equal((await put({})).json().cnpj, "12.ABC.345/01DE-35");
+
+  const policy = await app.inject({ method: "GET", url: "/api/public/v1/privacy?empresa=demo-tenant" });
+  assert.equal(policy.statusCode, 200);
+  assert.deepEqual(policy.json(), { name: "Operação de demonstração", legalName: "Guarda Bem Self Storage Ltda.", cnpj: "12.ABC.345/01DE-35", privacyEmail: "privacidade@guardabem.com.br", whatsapp: null });
+  assert.equal(policy.headers["cache-control"], "no-cache");
+  assert.equal((await app.inject({ method: "GET", url: "/api/public/v1/privacy?empresa=nao-existe" })).statusCode, 404);
+  assert.equal((await app.inject({ method: "GET", url: "/api/public/v1/privacy?empresa=" + encodeURIComponent("a b/c") })).statusCode, 400);
+
+  // Numeric CNPJ too; blank or null clears.
+  assert.equal((await put({ cnpj: "11222333000181" })).json().cnpj, "11.222.333/0001-81");
+  const cleared = (await put({ legalName: "", cnpj: " ", privacyEmail: null })).json();
+  assert.deepEqual([cleared.legalName, cleared.cnpj, cleared.privacyEmail], [null, null, null]);
+});
+
 test("team quotes: list, search, detail with photos, status changes; other operations see nothing", { skip }, async () => {
   assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes" })).statusCode, 401);
   const owner = quoteOwner;

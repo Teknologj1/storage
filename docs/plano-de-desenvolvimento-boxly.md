@@ -159,7 +159,8 @@ Situação: concluída em 9 de dezembro de 2026. O portal publicado conecta à A
 - [x] Definir consentimento e retenção: fotos 24 horas, ou 30 dias com cotação pedida; contatos até 12 meses depois de a cotação ser fechada ou perdida.
 - [ ] Exclusão imediata das fotos pelo próprio cliente (hoje o pedido chega pelo e-mail do responsável indicado na política).
 - [x] Publicar a política de privacidade (`/privacidade/`), com link no rodapé, no aceite do estimador e no pedido de cotação.
-- [ ] Preencher razão social, CNPJ e e-mail do responsável na política e obter a revisão jurídica.
+- [x] Campos de razão social, CNPJ e e-mail de privacidade na tela **Operação**; a política lê esses dados e, em branco, usa o nome e o WhatsApp da operação.
+- [ ] Preencher esses dados depois da validação do produto e obter a revisão jurídica da política.
 - [x] Renomear a operação pelo portal (menu **Operação**, só donos).
 - [ ] Criar novas operações pelo portal.
 
@@ -255,7 +256,8 @@ Demais itens:
 ## 9. Decisões e itens fora do escopo atual
 
 - O modelo permanece independente; não há conexão ativa com sistemas de terceiros.
-- Autenticação e autorização por operação estão prontas. Antes de usar com dados reais, falta preencher e revisar a política de privacidade e configurar a IA (veja a seção 10).
+- Autenticação e autorização por operação estão prontas. Antes do uso comercial, falta configurar a IA, preencher os dados da empresa em **Operação** e revisar a política (veja a seção 10).
+- Dados da empresa na política (razão social, CNPJ, e-mail de privacidade): preenchidos pelo dono em **Operação**, depois da validação do produto. Decidido em 10 de dezembro de 2026.
 - A IA fornece estimativas visuais, não medições certificadas.
 - Cliente: identificação por código no e-mail (sem senha), pedida só ao solicitar cotação; a estimativa continua sem cadastro. Decidido em 9 de dezembro de 2026; fica para depois do MVP, junto com o SMTP.
 - Solicitação de cotação: registra na fila do painel e abre o WhatsApp da empresa com o código da consulta. Versão simples (nome e WhatsApp, sem código por e-mail) entregue em 9 de dezembro de 2026.
@@ -268,11 +270,11 @@ Demais itens:
 
 1. Juntar de 5 a 10 casos reais e rodar `pnpm avaliar-visao` com as chaves da OpenAI e da Anthropic. Escolher o provedor e o modelo padrão.
 2. Na Vercel: `VISION_PROVIDER`, a chave e o modelo escolhidos; revisar `DAILY_ESTIMATE_LIMIT`; conferir em **Settings → Functions** a duração máxima da função (pelo menos 120 s). No painel do provedor, definir um limite mensal de gasto.
-3. Preencher razão social, CNPJ e e-mail do responsável em `apps/portal/privacidade/index.html` e obter a revisão jurídica.
+3. Depois da validação do produto: preencher razão social, CNPJ e e-mail de privacidade em **Operação** e obter a revisão jurídica da política.
 4. No painel: cadastrar o catálogo real de boxes e preencher **Operação** (nome e WhatsApp).
 5. Teste completo no celular, em produção, com fotos reais: estimativa → cotação → **Cotações** no painel → resposta pelo WhatsApp.
 
-O passo a passo de configuração está em [deployment-vercel-supabase.md](deployment-vercel-supabase.md).
+O passo a passo, em linguagem simples, está em [passo-a-passo-producao.md](passo-a-passo-producao.md); os detalhes técnicos, em [deployment-vercel-supabase.md](deployment-vercel-supabase.md).
 
 ## Referências internas
 

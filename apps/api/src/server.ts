@@ -13,6 +13,7 @@ import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, own
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
 import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, type QuoteStatus } from "./persistence.js";
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
+import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
 export const API_VERSION = "0.6.0";
@@ -878,7 +879,20 @@ app.get<{ Params: { id: string; assetId: string } }>("/api/v1/quotes/:id/photos/
   return reply.header("cache-control", "private, max-age=300").header("x-content-type-options", "nosniff").type(image.mimeType).send(image.bytes);
 });
 
-// Operation settings: the name customers see and the WhatsApp that receives quote requests.
+// Operation settings: the name customers see, the WhatsApp that receives quote requests and the company data
+// shown in the privacy policy (legal name, CNPJ, privacy e-mail; optional until the product is validated).
+type OptionalField = { ok: true; value: string | null } | { ok: false };
+/** Optional text of the Operação form: absent keeps the stored value, null or blank clears it. */
+function optionalField(raw: unknown, stored: string | null, parse: (text: string) => string | undefined): OptionalField {
+  if (raw === undefined) return { ok: true, value: stored };
+  if (raw === null || (typeof raw === "string" && !raw.trim())) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false };
+  const value = parse(raw.trim());
+  return value === undefined ? { ok: false } : { ok: true, value };
+}
+const legalNameOf = (text: string) => { const name = personName(text); return name.length >= 2 && name.length <= 120 ? name : undefined; };
+const privacyEmailOf = (text: string) => { const email = normalizeEmail(text); return EMAIL_RE.test(email) && email.length <= 120 ? email : undefined; };
+
 app.get("/api/v1/tenant", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store } = await getServices();
@@ -886,7 +900,7 @@ app.get("/api/v1/tenant", async (request, reply) => {
   if (!tenant) throw new HttpError(404, "tenant_not_found", "Operação não encontrada.");
   return { ...tenant, role: principal.role };
 });
-app.put<{ Body: { name?: unknown; whatsapp?: unknown } }>("/api/v1/tenant", async (request, reply) => {
+app.put<{ Body: { name?: unknown; whatsapp?: unknown; legalName?: unknown; cnpj?: unknown; privacyEmail?: unknown } }>("/api/v1/tenant", async (request, reply) => {
   const principal = await operator(request, reply);
   if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem alterar o nome e o WhatsApp.");
   const name = personName(request.body?.name);
@@ -896,8 +910,29 @@ app.put<{ Body: { name?: unknown; whatsapp?: unknown } }>("/api/v1/tenant", asyn
   const whatsapp = cleared ? null : normalizeWhatsapp(rawWhatsapp);
   if (whatsapp === undefined) return reply.code(400).send({ error: "invalid_whatsapp", message: "Informe o WhatsApp com DDD, por exemplo (11) 98765-4321, ou deixe em branco." });
   const { store } = await getServices();
-  await store.updateTenant(principal.tenantId, { name, whatsapp });
+  const stored = await store.getTenant(principal.tenantId);
+  if (!stored) throw new HttpError(404, "tenant_not_found", "Operação não encontrada.");
+  const legalName = optionalField(request.body?.legalName, stored.legalName, legalNameOf);
+  if (!legalName.ok) return reply.code(400).send({ error: "invalid_legal_name", message: "Informe a razão social (2 a 120 caracteres) ou deixe em branco." });
+  const cnpj = optionalField(request.body?.cnpj, stored.cnpj, formatCnpj);
+  if (!cnpj.ok) return reply.code(400).send({ error: "invalid_cnpj", message: "CNPJ inválido. Confira os números e os dígitos finais, ou deixe em branco." });
+  const privacyEmail = optionalField(request.body?.privacyEmail, stored.privacyEmail, privacyEmailOf);
+  if (!privacyEmail.ok) return reply.code(400).send({ error: "invalid_privacy_email", message: "Confira o e-mail para privacidade ou deixe em branco." });
+  await store.updateTenant(principal.tenantId, { name, whatsapp, legalName: legalName.value, cnpj: cnpj.value, privacyEmail: privacyEmail.value });
   return { ...(await store.getTenant(principal.tenantId))!, role: principal.role };
+});
+
+// Privacy policy page (/privacidade/ or /privacidade/?empresa=<operação>): only data meant to be public.
+app.get<{ Querystring: { empresa?: string } }>("/api/public/v1/privacy", async (request, reply) => {
+  const requested = request.query?.empresa;
+  const tenantId = !requested ? DEMO_TENANT : tenantFrom(requested);
+  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Operação inválida." });
+  const { store } = await getServices();
+  const tenant = await store.getTenant(tenantId);
+  if (!tenant) return reply.code(404).send({ error: "tenant_not_found", message: "Operação não encontrada." });
+  // No cache: an owner who saves in Operação must see the change when opening the policy right after.
+  reply.header("cache-control", "no-cache");
+  return { name: tenant.name, legalName: tenant.legalName, cnpj: tenant.cnpj, privacyEmail: tenant.privacyEmail, whatsapp: tenant.whatsapp };
 });
 
 // History and audit (operators)

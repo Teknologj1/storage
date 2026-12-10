@@ -22,6 +22,12 @@ async function start(): Promise<void> {
     document.title = "Estimar espaço · " + data.tenant.name + " · Boxly";
     const estimator = document.querySelector("space-estimator")!;
     estimator.setAttribute("tenant-id", data.tenant.id);
+    // Another operation's page links to that operation's privacy policy.
+    if (tenantId) {
+      const privacyPath = "/privacidade/?empresa=" + encodeURIComponent(tenantId);
+      estimator.setAttribute("privacy-url", privacyPath);
+      for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href="/privacidade/"]')) link.href = privacyPath;
+    }
     status.hidden = true;
     $("#start").hidden = false;
   } catch (error) {

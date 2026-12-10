@@ -39,7 +39,7 @@ Antes de ligar a IA em produção:
 
 1. **Limite de gasto.** No painel do provedor (Console da Anthropic ou plataforma da OpenAI), defina um limite mensal de gasto para a chave. Revise também `DAILY_ESTIMATE_LIMIT` (padrão 200 estimativas por operação em 24 horas).
 2. **Tempo da função.** Uma análise costuma levar de alguns segundos a cerca de um minuto. O adaptador do Claude espera até 90 s e tenta mais uma vez; o da OpenAI espera até 100 s. Em **Settings → Functions**, confira se a duração máxima da função é de pelo menos 120 s; com Fluid compute ligado (padrão nos projetos novos), o limite padrão costuma ser maior. O `vercel.json` não fixa esse valor. Se a função for encerrada antes, o cliente vê a tela de falha, com **Tentar de novo** e **Preencher a lista à mão**.
-3. **Privacidade.** Preencha os dados da empresa em `/privacidade/` (veja [Privacidade](#privacidade)). O texto do estimador já diz qual provedor analisa as imagens.
+3. **Privacidade.** Os dados da empresa da política ficam na tela **Operação** (veja [Privacidade](#privacidade)). O texto do estimador já diz qual provedor analisa as imagens.
 4. **Custo por análise.** Cada análise grava um evento `vision.completed` na auditoria, com provedor, modelo, duração e tokens de entrada e saída. Com isso dá para calcular o gasto real por estimativa.
 
 Se a IA falhar (chave recusada, tempo esgotado, resposta inválida), a API responde 502 `analysis_failed` e o cliente pode tentar de novo ou montar a lista à mão; o cálculo do box funciona do mesmo jeito.
@@ -95,7 +95,7 @@ Como funciona:
 
 Depois do resultado, o cliente pode clicar em **Solicitar cotação**: informa nome, WhatsApp e, se quiser, e-mail, e autoriza o contato. Ele recebe um código no formato `BX-XXXX` e, se a operação tiver WhatsApp cadastrado, o botão **Abrir WhatsApp** com uma mensagem pronta (código, box indicado, volume e área). Pedir de novo para a mesma estimativa devolve o mesmo código.
 
-1. **Operação** (só donos): cadastre o nome que o cliente vê e o WhatsApp de atendimento. Sem WhatsApp, o cliente recebe só o código e a equipe chama pelo número que ele informou.
+1. **Operação** (só donos): cadastre o nome que o cliente vê e o WhatsApp de atendimento. Sem WhatsApp, o cliente recebe só o código e a equipe chama pelo número que ele informou. Na mesma tela ficam os dados da empresa para a política de privacidade.
 2. **Cotações**: lista os pedidos, com o número de novos no menu e na Visão geral. Dá para buscar pelo código, nome ou telefone, filtrar pela situação e abrir o detalhe com fotos, itens, área, volume e box. No detalhe, **Responder no WhatsApp** abre a conversa com o cliente; a situação (nova, em atendimento, cotação enviada, fechada, perdida) e as observações ficam salvas para a equipe.
 
 Prazos:
@@ -105,7 +105,17 @@ Prazos:
 
 ## Privacidade
 
-A página `/privacidade/` está pronta, mas tem quatro campos em destaque para preencher em `apps/portal/privacidade/index.html`: razão social, CNPJ e o e-mail do responsável (duas vezes). Antes de publicar, a política deve ser revisada por quem responde juridicamente pela empresa. Se os prazos mudarem, atualize a página junto com o código.
+A página `/privacidade/` lê os dados da empresa da tela **Operação** do painel (só donos), pela rota pública `/api/public/v1/privacy`:
+
+| Campo em Operação | Onde aparece na política | Em branco |
+| --- | --- | --- |
+| Razão social | Quem é o responsável | Mostra o nome da operação |
+| CNPJ (numérico ou com letras, o formato novo da Receita) | Logo após a razão social | A frase do CNPJ some |
+| E-mail para assuntos de privacidade | Como falar sobre os seus dados e como exercer os direitos | Mostra o WhatsApp da operação; sem WhatsApp, um texto genérico ("fale com a equipe pelos canais de atendimento da empresa") |
+
+Os campos podem ficar em branco enquanto o produto é validado. O CNPJ é conferido pelos dígitos verificadores e salvo no formato `00.000.000/0000-00`. A mudança aparece na política assim que o dono salva. Uma operação que não é a principal tem a própria política em `/privacidade/?empresa=<operação>`; os links do estimador já apontam para ela.
+
+Antes do uso comercial, a política deve ser revisada por quem responde juridicamente pela empresa. Se os prazos mudarem, atualize a página junto com o código.
 
 ## Verificar o deploy
 

@@ -160,6 +160,12 @@ function applySession(session: SessionInfo): void {
   $("#customerNav").setAttribute("href", link);
   $("#estimateCustomerLink").setAttribute("href", link);
   $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
+  // The privacy policy of this operation: same ?empresa= as the customer link.
+  const privacyPath = session.tenant.customerPath
+    ? session.tenant.customerPath.replace("/estimar/", "/privacidade/")
+    : "/privacidade/?empresa=" + encodeURIComponent(tenantId);
+  $("#opPrivacyLink").setAttribute("href", privacyPath);
+  document.querySelector("space-estimator")?.setAttribute("privacy-url", privacyPath);
   go(session.user.mustChangePassword ? "account" : "home");
 }
 function requirePasswordChange(): void {
@@ -401,7 +407,9 @@ function phone(digits: string): string {
   return match ? "(" + match[1] + ") " + match[2] + "-" + match[3] : "+" + digits;
 }
 let quotes: any[] = [];
-let tenantInfo: { name: string; whatsapp: string | null } | undefined;
+let tenantInfo: {
+  name: string; whatsapp: string | null; legalName: string | null; cnpj: string | null; privacyEmail: string | null;
+} | undefined;
 
 function showNewQuotes(count: number): void {
   document.querySelectorAll<HTMLElement>(".navcount").forEach((el) => { el.hidden = count === 0; el.textContent = String(count); });
@@ -532,6 +540,7 @@ function showWhatsappNote(): void {
     note.append("Peça a um dono para cadastrar em Operação.");
   }
 }
+const OPERATION_FIELDS = ["#opName", "#opWhatsapp", "#opLegalName", "#opCnpj", "#opPrivacyEmail"];
 // Fills the form from tenantInfo, but never over a field the owner has already started editing:
 // the refresh below can arrive after they began typing.
 function fillOperation(): void {
@@ -539,6 +548,9 @@ function fillOperation(): void {
   const values: Array<[string, string]> = [
     ["#opName", tenantInfo.name],
     ["#opWhatsapp", tenantInfo.whatsapp ? phone(tenantInfo.whatsapp) : ""],
+    ["#opLegalName", tenantInfo.legalName ?? ""],
+    ["#opCnpj", tenantInfo.cnpj ?? ""],
+    ["#opPrivacyEmail", tenantInfo.privacyEmail ?? ""],
   ];
   for (const [selector, value] of values) {
     const input = $(selector) as HTMLInputElement;
@@ -546,7 +558,7 @@ function fillOperation(): void {
   }
 }
 function clearOperationEdits(): void {
-  for (const selector of ["#opName", "#opWhatsapp"]) delete ($(selector) as HTMLInputElement).dataset.edited;
+  for (const selector of OPERATION_FIELDS) delete ($(selector) as HTMLInputElement).dataset.edited;
 }
 async function loadOperation(): Promise<void> {
   formMessage("#operationMsg", "");
@@ -565,7 +577,11 @@ $("#operationForm").addEventListener("submit", async (event) => {
   try {
     tenantInfo = await api("/v1/tenant", {
       method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: ($("#opName") as HTMLInputElement).value, whatsapp: ($("#opWhatsapp") as HTMLInputElement).value }),
+      body: JSON.stringify({
+        name: ($("#opName") as HTMLInputElement).value, whatsapp: ($("#opWhatsapp") as HTMLInputElement).value,
+        legalName: ($("#opLegalName") as HTMLInputElement).value, cnpj: ($("#opCnpj") as HTMLInputElement).value,
+        privacyEmail: ($("#opPrivacyEmail") as HTMLInputElement).value,
+      }),
     });
     clearOperationEdits();
     fillOperation();

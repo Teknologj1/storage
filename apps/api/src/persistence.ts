@@ -10,7 +10,12 @@ export interface ImageAssetRecord {
 export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator" }
 export interface TeamMember { email: string; role: Membership["role"]; userId: string | undefined; createdAt: string }
 export interface EstimateRecord { tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult; photoAssetIds: string[] }
-export interface TenantRecord { id: string; name: string; whatsapp: string | null }
+export interface TenantRecord {
+  id: string; name: string; whatsapp: string | null;
+  /** Privacy policy data (Operação menu); null until an owner fills it. */
+  legalName: string | null; cnpj: string | null; privacyEmail: string | null;
+}
+export type TenantUpdate = Omit<TenantRecord, "id">;
 export const QUOTE_STATUSES = ["nova", "em_atendimento", "cotacao_enviada", "fechada", "perdida"] as const;
 export type QuoteStatus = typeof QUOTE_STATUSES[number];
 export interface QuoteRecord {
@@ -66,12 +71,17 @@ export class PostgresStore implements AuditRepository {
     await this.pool.query("INSERT INTO tenants(id,name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET name=COALESCE(tenants.name, EXCLUDED.name)", [tenantId, name]);
   }
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
-    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name, whatsapp FROM tenants WHERE id=$1", [tenantId]);
-    return r.rows[0] ? { id: r.rows[0].id, name: r.rows[0].name, whatsapp: r.rows[0].whatsapp ?? null } : undefined;
+    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name, whatsapp, legal_name, cnpj, privacy_email FROM tenants WHERE id=$1", [tenantId]);
+    const row = r.rows[0];
+    return row ? {
+      id: row.id, name: row.name, whatsapp: row.whatsapp ?? null,
+      legalName: row.legal_name ?? null, cnpj: row.cnpj ?? null, privacyEmail: row.privacy_email ?? null,
+    } : undefined;
   }
-  /** Name shown to customers and the WhatsApp that receives quote requests (Operação menu). */
-  async updateTenant(tenantId: string, input: { name: string; whatsapp: string | null }): Promise<void> {
-    await this.pool.query("UPDATE tenants SET name=$2, whatsapp=$3 WHERE id=$1", [tenantId, input.name, input.whatsapp]);
+  /** Operação menu: the name customers see, the WhatsApp for quote requests and the privacy policy data. */
+  async updateTenant(tenantId: string, input: TenantUpdate): Promise<void> {
+    await this.pool.query("UPDATE tenants SET name=$2, whatsapp=$3, legal_name=$4, cnpj=$5, privacy_email=$6 WHERE id=$1",
+      [tenantId, input.name, input.whatsapp, input.legalName, input.cnpj, input.privacyEmail]);
   }
   async ensureMember(tenantId: string, email: string, role: Membership["role"]): Promise<void> {
     await this.pool.query("INSERT INTO tenant_members(tenant_id,email,role) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [tenantId, email, role]);

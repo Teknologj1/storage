@@ -7,8 +7,9 @@
 <meta name="theme-color" content="#185c46">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <!--
-  Texto-base da política. Antes de publicar, preencha os dados do responsável (marcados em amarelo)
-  e peça a revisão de quem responde juridicamente pela empresa.
+  Texto-base da política. Razão social, CNPJ e e-mail de privacidade vêm da tela Operação do painel da equipe
+  (src/privacy.ts); em branco, a página mostra o nome e o WhatsApp da operação. Antes do uso comercial, peça a
+  revisão de quem responde juridicamente pela empresa.
 -->
 <style>
 :root{--ink:#18221f;--muted:#68756e;--line:#e3e9e4;--paper:#f6f8f5;--green:#185c46;--mint:#e6f1e9}
@@ -30,16 +31,15 @@ th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vert
 th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:#fbfcfa}
 tr:last-child td{border-bottom:0}
 .scroll{overflow-x:auto}
-.todo{background:#fff6e9;color:#76542e;padding:0 4px;border-radius:4px;font-weight:700}
 a{color:var(--green)}
 </style>
 </head>
 <body>
-<header><a class="brand" href="/"><span class="logo">B</span> Boxly</a><a class="back" href="/estimar/">Estimar meu espaço →</a></header>
+<header><a class="brand" href="/"><span class="logo">B</span> Boxly</a><a class="back" id="backLink" href="/estimar/">Estimar meu espaço →</a></header>
 <main>
 <div class="eyebrow">LGPD · Lei 13.709/2018</div>
 <h1>Política de privacidade</h1>
-<p class="muted">Última atualização: 9 de dezembro de 2026.</p>
+<p class="muted">Última atualização: 10 de dezembro de 2026.</p>
 <p>Esta página explica, em linguagem simples, o que acontece com as fotos e os dados de quem usa a estimativa de espaço do Boxly e pede uma cotação.</p>
 
 <div class="card">
@@ -53,8 +53,8 @@ a{color:var(--green)}
 </div>
 
 <h2>1. Quem é o responsável</h2>
-<p>O responsável pelos dados (controlador) é <span class="todo">[razão social da empresa]</span>, CNPJ <span class="todo">[00.000.000/0000-00]</span>, que opera o atendimento de guarda-volumes e self storage pelo Boxly.</p>
-<p>Para falar sobre os seus dados, escreva para <span class="todo">[e-mail do responsável]</span>. Se tiver pedido cotação, informe o código (BX-XXXX).</p>
+<p>O responsável pelos dados (controlador) é <b id="controllerName">a empresa de self storage que atende você por este site</b><span id="controllerId"></span>. Ela usa o Boxly para fazer a estimativa de espaço e receber os pedidos de cotação.</p>
+<p>Para falar sobre os seus dados, <span data-contact>fale com a equipe pelos canais de atendimento da empresa</span>. Se tiver pedido cotação, informe o código (BX-XXXX).</p>
 
 <h2>2. Quais dados tratamos e para quê</h2>
 <div class="scroll"><table>
@@ -108,10 +108,11 @@ a{color:var(--green)}
 <li>portabilidade e informação sobre com quem compartilhamos;</li>
 <li>revogação do consentimento, sem afetar o que já foi feito antes.</li>
 </ul>
-<p>Para isso, escreva para <span class="todo">[e-mail do responsável]</span>. Respondemos em até 15 dias. Você também pode reclamar à Autoridade Nacional de Proteção de Dados (ANPD).</p>
+<p>Para isso, <span data-contact>fale com a equipe pelos canais de atendimento da empresa</span>. Respondemos em até 15 dias. Você também pode reclamar à Autoridade Nacional de Proteção de Dados (ANPD).</p>
 
 <h2>8. Mudanças nesta política</h2>
 <p>Se esta política mudar, a data no início da página será atualizada.</p>
 </main>
+<script type="module" src="/src/privacy.ts"></script>
 </body>
 </html>

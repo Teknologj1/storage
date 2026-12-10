@@ -66,6 +66,16 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'whatsapp' AND NOT attisdropped) THEN
     ALTER TABLE tenants ADD COLUMN whatsapp text;
   END IF;
+  -- Company data for the privacy policy, filled by an owner in the Operação menu.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'legal_name' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN legal_name text;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'cnpj' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN cnpj text;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'privacy_email' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN privacy_email text;
+  END IF;
   -- Photos sent for the estimate: the team sees them in the quote, and a quote keeps them for 30 days.
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('estimates') AND attname = 'photo_asset_ids' AND NOT attisdropped) THEN
     ALTER TABLE estimates ADD COLUMN photo_asset_ids text[];

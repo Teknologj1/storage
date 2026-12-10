@@ -458,7 +458,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Tenant" }
     put:
-      summary: Alterar o nome mostrado ao cliente e o WhatsApp de atendimento (só donos)
+      summary: Alterar o nome mostrado ao cliente, o WhatsApp de atendimento e os dados da empresa (só donos)
+      description: |
+        `legalName`, `cnpj` e `privacyEmail` aparecem na política de privacidade. Ausentes, ficam como estão; vazios
+        ou null, são apagados. `whatsapp` ausente, vazio ou null remove o WhatsApp.
       requestBody:
         required: true
         content:
@@ -469,14 +472,43 @@ paths:
               properties:
                 name: { type: string, minLength: 2, maxLength: 80 }
                 whatsapp: { type: [string, "null"], description: Com DDD; vazio ou null remove }
+                legalName: { type: [string, "null"], maxLength: 120, description: Razão social }
+                cnpj: { type: [string, "null"], description: "Numérico ou alfanumérico (formato da Receita desde julho de 2026), com ou sem pontuação; conferido pelos dígitos verificadores e salvo como 00.000.000/0000-00" }
+                privacyEmail: { type: [string, "null"], format: email, maxLength: 120, description: E-mail para pedidos sobre dados pessoais }
       responses:
         "200":
           description: Operação atualizada
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Tenant" }
-        "400": { description: "`invalid_name` ou `invalid_whatsapp`" }
+        "400": { description: "`invalid_name`, `invalid_whatsapp`, `invalid_legal_name`, `invalid_cnpj` ou `invalid_privacy_email`" }
         "403": { description: "`owner_required`" }
+  /public/v1/privacy:
+    get:
+      summary: Dados públicos da empresa para a página /privacidade/
+      description: Sem cache, para a mudança feita em Operação aparecer na hora.
+      security: []
+      parameters:
+        - in: query
+          name: empresa
+          required: false
+          description: Operação; sem ele, a operação principal
+          schema: { type: string }
+      responses:
+        "200":
+          description: Dados da empresa; os campos não preenchidos vêm null
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  legalName: { type: [string, "null"] }
+                  cnpj: { type: [string, "null"] }
+                  privacyEmail: { type: [string, "null"] }
+                  whatsapp: { type: [string, "null"] }
+        "400": { description: "`invalid_tenant`" }
+        "404": { description: "`tenant_not_found`" }
   /internal/cleanup:
     get:
       summary: Limpeza do cron (fotos vencidas, sessões expiradas, janelas de limite antigas, cotações encerradas há mais de 12 meses)
@@ -666,4 +698,7 @@ components:
         id: { type: string }
         name: { type: string }
         whatsapp: { type: [string, "null"] }
+        legalName: { type: [string, "null"] }
+        cnpj: { type: [string, "null"] }
+        privacyEmail: { type: [string, "null"] }
         role: { type: string, enum: [owner, operator] }
