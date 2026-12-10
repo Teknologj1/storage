@@ -9,7 +9,28 @@ export interface ImageAssetRecord {
 }
 export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator" }
 export interface TeamMember { email: string; role: Membership["role"]; userId: string | undefined; createdAt: string }
-export interface EstimateRecord { tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult }
+export interface EstimateRecord { tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult; photoAssetIds: string[] }
+export interface TenantRecord {
+  id: string; name: string; whatsapp: string | null;
+  /** Privacy policy data (Operação menu); null until an owner fills it. */
+  legalName: string | null; cnpj: string | null; privacyEmail: string | null;
+}
+export type TenantUpdate = Omit<TenantRecord, "id">;
+export const QUOTE_STATUSES = ["nova", "em_atendimento", "cotacao_enviada", "fechada", "perdida"] as const;
+export type QuoteStatus = typeof QUOTE_STATUSES[number];
+export interface QuoteRecord {
+  id: string; tenantId: string; estimateId: string; code: string; name: string; whatsapp: string; email: string | null;
+  status: QuoteStatus; notes: string; createdAt: string; updatedAt: string;
+}
+/** A quote in the team's list, with the estimate's numbers. */
+export interface QuoteSummary extends QuoteRecord {
+  boxLabel: string | null; totalVolumeM3: number; estimatedFloorAreaM2: number; estimateStatus: EstimateResult["status"];
+}
+const QUOTE_COLUMNS = "q.id,q.tenant_id,q.estimate_id,q.code,q.name,q.whatsapp,q.email,q.status,q.notes,q.created_at,q.updated_at";
+const toQuote = (row: Record<string, any>): QuoteRecord => ({
+  id: row.id, tenantId: row.tenant_id, estimateId: row.estimate_id, code: row.code, name: row.name, whatsapp: row.whatsapp,
+  email: row.email ?? null, status: row.status, notes: row.notes, createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
+});
 const ASSET_COLUMNS = "id,tenant_id,sha256,mime_type,byte_size,storage_path,customer_session_id";
 const toAsset = (row: Record<string, any>): ImageAssetRecord => ({
   assetId: row.id, tenantId: row.tenant_id, sha256: String(row.sha256).trim(), mimeType: row.mime_type,
@@ -49,9 +70,18 @@ export class PostgresStore implements AuditRepository {
   async ensureTenant(tenantId: string, name: string): Promise<void> {
     await this.pool.query("INSERT INTO tenants(id,name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET name=COALESCE(tenants.name, EXCLUDED.name)", [tenantId, name]);
   }
-  async getTenant(tenantId: string): Promise<{ id: string; name: string } | undefined> {
-    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name FROM tenants WHERE id=$1", [tenantId]);
-    return r.rows[0] ? { id: r.rows[0].id, name: r.rows[0].name } : undefined;
+  async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
+    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name, whatsapp, legal_name, cnpj, privacy_email FROM tenants WHERE id=$1", [tenantId]);
+    const row = r.rows[0];
+    return row ? {
+      id: row.id, name: row.name, whatsapp: row.whatsapp ?? null,
+      legalName: row.legal_name ?? null, cnpj: row.cnpj ?? null, privacyEmail: row.privacy_email ?? null,
+    } : undefined;
+  }
+  /** Operação menu: the name customers see, the WhatsApp for quote requests and the privacy policy data. */
+  async updateTenant(tenantId: string, input: TenantUpdate): Promise<void> {
+    await this.pool.query("UPDATE tenants SET name=$2, whatsapp=$3, legal_name=$4, cnpj=$5, privacy_email=$6 WHERE id=$1",
+      [tenantId, input.name, input.whatsapp, input.legalName, input.cnpj, input.privacyEmail]);
   }
   async ensureMember(tenantId: string, email: string, role: Membership["role"]): Promise<void> {
     await this.pool.query("INSERT INTO tenant_members(tenant_id,email,role) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [tenantId, email, role]);
@@ -144,6 +174,12 @@ export class PostgresStore implements AuditRepository {
       [asset.assetId, asset.tenantId, asset.sha256, asset.mimeType, asset.byteSize, asset.storagePath, asset.customerSessionId ?? null],
     );
   }
+  async getAssets(tenantId: string, assetIds: string[]): Promise<ImageAssetRecord[]> {
+    if (!assetIds.length) return [];
+    const result = await this.pool.query(`SELECT ${ASSET_COLUMNS} FROM image_assets WHERE tenant_id=$1 AND id = ANY($2::text[])`, [tenantId, assetIds]);
+    const found = new Map(result.rows.map((row) => [row.id as string, toAsset(row)]));
+    return assetIds.flatMap((id) => found.get(id) ?? []);
+  }
   async getAsset(tenantId: string, assetId: string): Promise<ImageAssetRecord | undefined> {
     const result = await this.pool.query(`SELECT ${ASSET_COLUMNS} FROM image_assets WHERE tenant_id=$1 AND id=$2`, [tenantId, assetId]);
     return result.rows[0] ? toAsset(result.rows[0]) : undefined;
@@ -153,10 +189,10 @@ export class PostgresStore implements AuditRepository {
     return r.rows.map(toAsset);
   }
   async deleteAsset(assetId: string): Promise<void> { await this.pool.query("DELETE FROM image_assets WHERE id=$1", [assetId]); }
-  async createEstimate(input: { estimateId: string; tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult }): Promise<void> {
+  async createEstimate(input: { estimateId: string; tenantId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult; photoAssetIds: string[] }): Promise<void> {
     await this.pool.query(
-      "INSERT INTO estimates(id,tenant_id,customer_session_id,status,analysis,result) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)",
-      [input.estimateId, input.tenantId, input.customerSessionId, input.result.status, JSON.stringify(input.analysis), JSON.stringify(input.result)],
+      "INSERT INTO estimates(id,tenant_id,customer_session_id,status,analysis,result,photo_asset_ids) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",
+      [input.estimateId, input.tenantId, input.customerSessionId, input.result.status, JSON.stringify(input.analysis), JSON.stringify(input.result), input.photoAssetIds],
     );
   }
   async updateEstimate(estimateId: string, analysis: VisionAnalysis, result: EstimateResult): Promise<void> {
@@ -167,9 +203,83 @@ export class PostgresStore implements AuditRepository {
   }
   /** Only returns the estimate when it belongs to the tenant. */
   async getEstimate(tenantId: string, estimateId: string): Promise<EstimateRecord | undefined> {
-    const r = await this.pool.query("SELECT tenant_id,customer_session_id,analysis,result FROM estimates WHERE id=$1 AND tenant_id=$2", [estimateId, tenantId]);
+    const r = await this.pool.query("SELECT tenant_id,customer_session_id,analysis,result,photo_asset_ids FROM estimates WHERE id=$1 AND tenant_id=$2", [estimateId, tenantId]);
     const row = r.rows[0];
-    return row ? { tenantId: row.tenant_id, customerSessionId: row.customer_session_id ?? null, analysis: row.analysis as VisionAnalysis, result: row.result as EstimateResult } : undefined;
+    return row ? {
+      tenantId: row.tenant_id, customerSessionId: row.customer_session_id ?? null, analysis: row.analysis as VisionAnalysis,
+      result: row.result as EstimateResult, photoAssetIds: row.photo_asset_ids ?? [],
+    } : undefined;
+  }
+  /** Whether the customer or an operator confirmed the item list (needed before a quote request). */
+  async wasReviewed(estimateId: string): Promise<boolean> {
+    const r = await this.pool.query("SELECT 1 FROM audit_events WHERE estimate_id=$1 AND event_type='inventory.reviewed' LIMIT 1", [estimateId]);
+    return (r.rowCount ?? 0) > 0;
+  }
+  /** Keeps photos for longer (never shortens), e.g. 30 days once a quote is requested. */
+  async extendAssets(tenantId: string, assetIds: string[], days: number): Promise<void> {
+    if (!assetIds.length) return;
+    await this.pool.query(
+      "UPDATE image_assets SET expires_at=GREATEST(expires_at, now() + make_interval(days => $3)) WHERE tenant_id=$1 AND id = ANY($2::text[])",
+      [tenantId, assetIds, days],
+    );
+  }
+
+  // Quote requests
+  /** Creates the request, or returns the one already made for this estimate. Codes are unique per operation. */
+  async createQuote(input: { id: string; tenantId: string; estimateId: string; name: string; whatsapp: string; email: string | null }, newCode: () => string): Promise<{ quote: QuoteRecord; created: boolean }> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        const r = await this.pool.query(
+          `INSERT INTO quote_requests AS q (id,tenant_id,estimate_id,code,name,whatsapp,email) VALUES($1,$2,$3,$4,$5,$6,$7)
+           ON CONFLICT (estimate_id) DO NOTHING RETURNING ${QUOTE_COLUMNS}`,
+          [input.id, input.tenantId, input.estimateId, newCode(), input.name, input.whatsapp, input.email],
+        );
+        if (r.rows[0]) return { quote: toQuote(r.rows[0]), created: true };
+        const existing = await this.pool.query(`SELECT ${QUOTE_COLUMNS} FROM quote_requests q WHERE q.tenant_id=$1 AND q.estimate_id=$2`, [input.tenantId, input.estimateId]);
+        if (existing.rows[0]) return { quote: toQuote(existing.rows[0]), created: false };
+      } catch (error) {
+        // Another request already uses this code in the operation: draw a new one.
+        if ((error as { code?: string }).code !== "23505") throw error;
+      }
+    }
+    throw new Error("quote_code_unavailable");
+  }
+  async listQuotes(tenantId: string, filter: { status?: QuoteStatus; search?: string }): Promise<QuoteSummary[]> {
+    const r = await this.pool.query(
+      `SELECT ${QUOTE_COLUMNS}, e.result FROM quote_requests q JOIN estimates e ON e.id=q.estimate_id
+       WHERE q.tenant_id=$1 AND ($2::text IS NULL OR q.status=$2)
+         AND ($3::text IS NULL OR q.code ILIKE '%' || $3 || '%' OR q.name ILIKE '%' || $3 || '%' OR q.whatsapp LIKE '%' || $3 || '%')
+       ORDER BY q.created_at DESC LIMIT 200`,
+      [tenantId, filter.status ?? null, filter.search ?? null],
+    );
+    return r.rows.map((row) => {
+      const result = row.result as EstimateResult;
+      return {
+        ...toQuote(row), boxLabel: result.recommendation?.box.label ?? null, totalVolumeM3: result.totalVolumeM3,
+        estimatedFloorAreaM2: result.estimatedFloorAreaM2, estimateStatus: result.status,
+      };
+    });
+  }
+  async countNewQuotes(tenantId: string): Promise<number> {
+    const r = await this.pool.query("SELECT count(*)::int AS n FROM quote_requests WHERE tenant_id=$1 AND status='nova'", [tenantId]);
+    return Number(r.rows[0].n);
+  }
+  async getQuote(tenantId: string, quoteId: string): Promise<QuoteRecord | undefined> {
+    const r = await this.pool.query(`SELECT ${QUOTE_COLUMNS} FROM quote_requests q WHERE q.tenant_id=$1 AND q.id=$2`, [tenantId, quoteId]);
+    return r.rows[0] ? toQuote(r.rows[0]) : undefined;
+  }
+  async updateQuote(tenantId: string, quoteId: string, changes: { status?: QuoteStatus; notes?: string }): Promise<QuoteRecord | undefined> {
+    const r = await this.pool.query(
+      `UPDATE quote_requests q SET status=COALESCE($3, q.status), notes=COALESCE($4, q.notes), updated_at=now()
+       WHERE q.tenant_id=$1 AND q.id=$2 RETURNING ${QUOTE_COLUMNS}`,
+      [tenantId, quoteId, changes.status ?? null, changes.notes ?? null],
+    );
+    return r.rows[0] ? toQuote(r.rows[0]) : undefined;
+  }
+  /** Contact data is kept until 12 months after the request was closed or lost (privacy policy). */
+  async pruneClosedQuotes(): Promise<number> {
+    const r = await this.pool.query("DELETE FROM quote_requests WHERE status IN ('fechada', 'perdida') AND updated_at < now() - interval '12 months'");
+    return r.rowCount ?? 0;
   }
   async countEstimatesSince(tenantId: string, hours: number): Promise<number> {
     const r = await this.pool.query("SELECT count(*)::int AS n FROM estimates WHERE tenant_id=$1 AND created_at > now() - make_interval(hours => $2)", [tenantId, hours]);

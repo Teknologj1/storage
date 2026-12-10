@@ -101,3 +101,20 @@ test("OWNER_EMAILS accepts commas, spaces, quotes and mixed case", () => {
     if (previous === undefined) delete process.env.OWNER_EMAILS; else process.env.OWNER_EMAILS = previous;
   }
 });
+
+test("VISION_PROVIDER=anthropic without a key is reported by /readyz; /meta names the provider", async () => {
+  const previous = { provider: process.env.VISION_PROVIDER, key: process.env.ANTHROPIC_API_KEY };
+  process.env.VISION_PROVIDER = "anthropic";
+  delete process.env.ANTHROPIC_API_KEY;
+  try {
+    const ready = await app.inject({ method: "GET", url: "/api/readyz" });
+    assert.equal(ready.statusCode, 503);
+    assert.equal(ready.json().error.code, "anthropic_key_missing");
+    assert.equal(ready.json().config.anthropicKey, false);
+    const meta = await app.inject({ method: "GET", url: "/api/public/v1/meta" });
+    assert.equal(meta.json().visionProvider, "anthropic");
+  } finally {
+    if (previous.provider === undefined) delete process.env.VISION_PROVIDER; else process.env.VISION_PROVIDER = previous.provider;
+    if (previous.key !== undefined) process.env.ANTHROPIC_API_KEY = previous.key;
+  }
+});

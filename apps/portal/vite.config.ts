@@ -7,11 +7,12 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      // Sales page (/), public customer page (/estimar/) and team portal (/equipe/).
+      // Sales page (/), public customer page (/estimar/), team portal (/equipe/) and privacy policy (/privacidade/).
       input: {
         site: fileURLToPath(new URL("./index.html", import.meta.url)),
         equipe: fileURLToPath(new URL("./equipe/index.html", import.meta.url)),
         estimar: fileURLToPath(new URL("./estimar/index.html", import.meta.url)),
+        privacidade: fileURLToPath(new URL("./privacidade/index.html", import.meta.url)),
       },
     },
   },

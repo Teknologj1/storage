@@ -2,16 +2,16 @@
 
 ## Módulos
 
-- Portal: painel do operador, catálogo, fluxo do cliente e histórico.
-- API: uploads, coordenação, persistência própria e REST versionada.
-- Vision Provider: contrato substituível; demo e OpenAI são adaptadores.
-- Estimation: cálculo determinístico e seleção de box, sem dependência de IA.
+- Portal: painel do operador (cotações, catálogo, histórico, equipe, operação), fluxo do cliente e política de privacidade.
+- API: uploads, coordenação, persistência própria, pedidos de cotação e REST versionada.
+- Vision Provider: contrato substituível; demo, OpenAI e Anthropic (Claude) são adaptadores. OpenAI e Claude usam o mesmo pedido e o mesmo esquema JSON (`prompt.ts`, versão `storage-inventory-3-pt-br`), com tamanhos típicos e âncoras de escala (porta, tomada, degrau).
+- Estimation: cálculo determinístico, seleção de box e tabela de tamanhos típicos, sem dependência de IA.
 - Audit: eventos persistentes em PostgreSQL.
 - ImageStorage: interface substituível; Supabase Storage privado na Vercel e diretório local no desenvolvimento.
 
 ## Dados e retenção
 
-PostgreSQL guarda tenants, boxes, referências de imagens, estimativas e eventos de auditoria. A API calcula SHA-256, valida MIME e assinatura JPEG/PNG/WebP e agenda a exclusão após 24 horas. O limite por arquivo é 4 MB na Vercel e 8 MB no modo local; o portal reduz no navegador fotos acima de 3 MB. Na Vercel as imagens ficam em bucket privado do Supabase Storage; no modo local, em diretório local.
+PostgreSQL guarda tenants (com nome e WhatsApp da operação), boxes, referências de imagens, estimativas (com os ids das fotos), pedidos de cotação e eventos de auditoria. A API calcula SHA-256, valida MIME e assinatura JPEG/PNG/WebP e agenda a exclusão após 24 horas. Quando o cliente pede cotação, as fotos daquela estimativa passam a vencer em 30 dias; pedidos fechados ou perdidos são apagados 12 meses após a última alteração. A limpeza diária (`/api/internal/cleanup`) aplica os dois prazos. A equipe vê as fotos de uma cotação só pela API (`/api/v1/quotes/:id/photos/:assetId`), nunca por link público. O limite por arquivo é 4 MB na Vercel e 8 MB no modo local; o portal reduz no navegador fotos acima de 3 MB. Na Vercel as imagens ficam em bucket privado do Supabase Storage; no modo local, em diretório local.
 
 ## Inicialização e diagnóstico
 
@@ -22,21 +22,22 @@ A API carrega sem acessar o banco. Na primeira requisição que precisa de dados
 - Operadores: login por e-mail e senha no Supabase Auth, sempre pela API (`/api/v1/auth/*`). Os tokens ficam em cookies HttpOnly, SameSite=Lax, restritos a `/api`; o portal não guarda nem lê tokens. A API confere o token no Supabase (com cache curto) e o renova com o cookie de renovação quando expira.
 - Equipe: só os primeiros donos vêm de `OWNER_EMAILS`. Os demais são cadastrados por um dono no menu **Equipe** (`/api/v1/team`): a API cria a conta pela Admin API do Supabase Auth com uma senha temporária e marca `app_metadata.boxly_temporary_password`. Com essa marca, a API recusa tudo (`password_change_required`) até a pessoa criar a própria senha (`/api/v1/auth/password`). Donos mudam papéis, geram nova senha temporária e removem acesso; ninguém altera a si mesmo nem os donos de `OWNER_EMAILS`, e a senha de uma conta que também abre outra operação não é trocada por esse dono.
 - Operação (tenant): vem de `tenant_members` pelo e-mail do login. Um cabeçalho `x-tenant-id` só escolhe entre as operações do próprio usuário. Toda consulta de estimativa, imagem e auditoria filtra pela operação.
-- Clientes: a página `/estimar/?empresa=<operação>` abre uma sessão de atendimento (cookie HttpOnly de 24 horas; o banco guarda só o SHA-256 do token). Rotas `/api/public/v1/*` aceitam apenas essa sessão e só enxergam fotos e estimativas criadas nela.
+- Clientes: a página `/estimar/?empresa=<operação>` abre uma sessão de atendimento (cookie HttpOnly de 24 horas; o banco guarda só o SHA-256 do token). Rotas `/api/public/v1/*` aceitam apenas essa sessão e só enxergam fotos e estimativas criadas nela. O pedido de cotação só vale para uma estimativa da própria sessão, depois de conferida a lista, e é idempotente (o mesmo código volta).
+- Donos: só eles alteram o nome, o WhatsApp e os dados da empresa da operação (`PUT /api/v1/tenant`) e gerenciam a equipe. A política de privacidade lê esses dados pela rota pública `/api/public/v1/privacy`, que devolve só o que é público (nome, razão social, CNPJ, e-mail de privacidade e WhatsApp).
 - Limites: janelas fixas em `rate_limits` (PostgreSQL), válidas entre instâncias serverless; as chaves são hashes de endereço, e-mail ou sessão.
 - Banco: RLS ligado em todas as tabelas, sem políticas, para que a Data API do Supabase não exponha nada; a API conecta como dona das tabelas.
 - Desenvolvimento local sem Supabase: `LOCAL_AUTH_PASSWORD` substitui o Supabase Auth; nunca é usado na Vercel.
 
 ## Segurança atual
 
-O consentimento explícito precede o upload. Se o adaptador OpenAI for ativado, as imagens são enviadas ao endpoint Responses com armazenamento de resposta desativado. A interface informa o processamento por provedor externo.
+O consentimento explícito precede o upload, e o texto nomeia o provedor de IA ativo (lido de `/v1/meta`). Com o adaptador OpenAI, as imagens vão ao endpoint Responses com armazenamento de resposta desativado (`store: false`). Com o adaptador Anthropic, vão à Messages API; a Anthropic não usa dados da API para treinar modelos por padrão. O pedido de cotação exige uma autorização de contato separada. A política em `/privacidade/` descreve dados, finalidades, bases legais, prazos e direitos do titular.
 
-Ainda faltam recuperação de senha por e-mail (hoje um dono gera uma senha temporária), exclusão imediata de fotos pelo cliente, monitoramento e avaliação de risco/privacidade para produção. A allowlist CORS é apenas defesa de navegador; a autorização é feita pela sessão.
+Ainda faltam recuperação de senha por e-mail (hoje um dono gera uma senha temporária), exclusão imediata de fotos pelo cliente, monitoramento e revisão jurídica da política antes de produção. A allowlist CORS é apenas defesa de navegador; a autorização é feita pela sessão.
 
 ## Auditoria
 
-Eventos vinculam tenant e estimativa a hashes dos arquivos, provedor/modelo, versão de prompt, versão do algoritmo, inventário confirmado e box recomendado. Conteúdo bruto das fotos não é gravado no payload de auditoria.
+Eventos vinculam tenant e estimativa a hashes dos arquivos, provedor/modelo, versão de prompt, versão do algoritmo, inventário confirmado e box recomendado. `vision.completed` grava também a duração e os tokens de entrada e saída, para medir o custo por análise. Pedidos de cotação geram `quote.requested` e `quote.updated`. Conteúdo bruto das fotos e dados de contato não são gravados no payload de auditoria.
 
 ## Precisão
 
-O modelo visual identifica objetos e estima dimensões aproximadas. O volume calculado é determinístico sobre essas dimensões; não equivale a uma medição validada por instrumento. Use baixa confiança e revisão manual quando faltar escala, houver formas irregulares ou fotos insuficientes. A calibração requer um conjunto de fotos e volumes medidos coletados com autorização.
+O modelo visual identifica objetos e estima dimensões aproximadas. O volume calculado é determinístico sobre essas dimensões; não equivale a uma medição validada por instrumento. Use baixa confiança e revisão manual quando faltar escala, houver formas irregulares ou fotos insuficientes. A calibração requer um conjunto de fotos e volumes medidos coletados com autorização; `apps/api/scripts/avaliar-visao.ts` mede o erro de cada provedor nesses casos (veja `docs/avaliacao-visao.md`). Técnicas de medição 3D (segmentação + profundidade, marcadores, LiDAR) só entram se essa avaliação mostrar que o erro vem das medidas dos itens; a análise está em `docs/plano-de-desenvolvimento-boxly.md`.

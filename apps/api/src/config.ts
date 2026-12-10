@@ -14,6 +14,8 @@ export const ENV = {
   visionProvider: ["VISION_PROVIDER"],
   openaiKey: ["OPENAI_API_KEY"],
   openaiModel: ["OPENAI_VISION_MODEL"],
+  anthropicKey: ["ANTHROPIC_API_KEY"],
+  anthropicModel: ["ANTHROPIC_VISION_MODEL"],
   cronSecret: ["CRON_SECRET"],
   uploadDir: ["UPLOAD_DIR"],
   allowedOrigins: ["ALLOWED_ORIGINS"],
@@ -40,6 +42,7 @@ export function configPresence(): Record<string, boolean | string> {
     ownerEmails: Boolean(readEnv(ENV.ownerEmails)),
     visionProvider: readEnv(ENV.visionProvider) ?? "demo",
     openaiKey: Boolean(readEnv(ENV.openaiKey)),
+    anthropicKey: Boolean(readEnv(ENV.anthropicKey)),
   };
 }
 

@@ -316,9 +316,154 @@ test("owners from OWNER_EMAILS are protected in the portal", { skip }, async () 
   ]) assert.equal((await app.inject({ ...request, headers: { cookie: owner } })).json().error, "member_protected");
 });
 
+test("quote request: own reviewed estimate only, one code per estimate, photos kept for 30 days", { skip }, async () => {
+  const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {}, remoteAddress: "10.0.3.1" }));
+  const { estimate: created, photos } = await estimate("/api/public/v1", customer);
+  const id = created.json().estimateId;
+  const quote = (payload: Record<string, unknown>, cookie = customer) =>
+    app.inject({ method: "POST", url: `/api/public/v1/estimates/${id}/quote`, headers: { cookie }, payload, remoteAddress: "10.0.3.1" });
+  const contact = { name: "  Ana   Souza ", whatsapp: "(11) 98765-4321", email: "Ana@Exemplo.com", contactConsent: true };
+
+  const early = await quote(contact);
+  assert.equal(early.statusCode, 409);
+  assert.equal(early.json().error, "estimate_not_reviewed");
+  await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: created.json().items } });
+  assert.equal((await quote({ ...contact, whatsapp: "1234" })).json().error, "invalid_whatsapp");
+  assert.equal((await quote({ ...contact, email: "sem-arroba" })).json().error, "invalid_email");
+  assert.equal((await quote({ ...contact, contactConsent: false })).json().error, "contact_consent_required");
+  assert.equal((await quote({ ...contact, name: " " })).json().error, "invalid_name");
+
+  const first = await quote(contact);
+  assert.equal(first.statusCode, 201, first.body);
+  assert.match(first.json().code, /^BX-[ACDEFGHJKMNPQRTUVWXY34679]{4}$/);
+  assert.equal(first.json().whatsappUrl, null);
+  const again = await quote({ ...contact, name: "Outro nome" });
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.json().code, first.json().code);
+  const stored = await db.query("SELECT name, whatsapp, email FROM quote_requests WHERE estimate_id=$1", [id]);
+  assert.deepEqual(stored.rows[0], { name: "Ana Souza", whatsapp: "5511987654321", email: "ana@exemplo.com" });
+  const kept = await db.query("SELECT bool_and(expires_at > now() + interval '29 days') AS ok FROM image_assets WHERE id = ANY($1)", [photos.map((p) => p.assetId)]);
+  assert.equal(kept.rows[0].ok, true);
+
+  // Another visitor cannot request a quote for it.
+  const stranger = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {}, remoteAddress: "10.0.3.2" }));
+  assert.equal((await quote(contact, stranger)).statusCode, 404);
+});
+
+/** Owner session shared by the quote tests (logins are limited per e-mail). */
+let quoteOwner = "";
+
+test("operation settings: owners set the name and WhatsApp; quote links open the operation's WhatsApp", { skip }, async () => {
+  await db.query("INSERT INTO tenant_members(tenant_id, email, role) VALUES ('demo-tenant', 'atendente@boxly.test', 'operator') ON CONFLICT DO NOTHING");
+  const attendant = cookiesOf(await login("atendente@boxly.test", PASSWORD, "10.0.3.3"));
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/tenant", headers: { cookie: attendant } })).json().role, "operator");
+  const refused = await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: attendant }, payload: { name: "X", whatsapp: "" } });
+  assert.equal(refused.statusCode, 403);
+  const owner = quoteOwner = cookiesOf(await login(OWNER, PASSWORD, "10.0.3.4"));
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Guarda Bem", whatsapp: "123" } })).statusCode, 400);
+  const saved = await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Guarda Bem", whatsapp: "+55 (21) 3333-4444" } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual({ name: saved.json().name, whatsapp: saved.json().whatsapp }, { name: "Guarda Bem", whatsapp: "552133334444" });
+
+  const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {}, remoteAddress: "10.0.3.5" }));
+  assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { cookie: customer }, payload: {} })).json().tenant.name, "Guarda Bem");
+  const { estimate: created } = await estimate("/api/public/v1", customer);
+  const id = created.json().estimateId;
+  await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: created.json().items } });
+  const requested = await app.inject({ method: "POST", url: `/api/public/v1/estimates/${id}/quote`, headers: { cookie: customer }, payload: { name: "Bruno", whatsapp: "21 99999-0000", contactConsent: true } });
+  assert.equal(requested.statusCode, 201, requested.body);
+  const link = new URL(requested.json().whatsappUrl);
+  assert.equal(link.origin + link.pathname, "https://wa.me/552133334444");
+  assert.match(link.searchParams.get("text")!, new RegExp("Guarda Bem.*Bruno[\\s\\S]*" + requested.json().code));
+  // Back to the original name for the other tests.
+  await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", whatsapp: "" } });
+});
+
+test("privacy data: owners fill legal name, CNPJ and e-mail in Operação; the public policy page reads them", { skip }, async () => {
+  const owner = quoteOwner;
+  const before = await app.inject({ method: "GET", url: "/api/public/v1/privacy" });
+  assert.equal(before.statusCode, 200, before.body);
+  assert.deepEqual(before.json(), { name: "Operação de demonstração", legalName: null, cnpj: null, privacyEmail: null, whatsapp: null });
+  const put = (payload: object) => app.inject({
+    method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", whatsapp: "", ...payload },
+  });
+  assert.equal((await put({ cnpj: "11.222.333/0001-82" })).json().error, "invalid_cnpj");
+  assert.equal((await put({ cnpj: "00000000000000" })).json().error, "invalid_cnpj");
+  assert.equal((await put({ privacyEmail: "sem-arroba" })).json().error, "invalid_privacy_email");
+  assert.equal((await put({ legalName: "X" })).json().error, "invalid_legal_name");
+  assert.equal((await put({ cnpj: 123 })).statusCode, 400);
+
+  // Alphanumeric CNPJ (issued since July 2026), typed without punctuation and in lower case.
+  const saved = await put({ legalName: "  Guarda Bem  Self Storage Ltda. ", cnpj: "12abc34501de35", privacyEmail: " Privacidade@GuardaBem.com.br " });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const { legalName, cnpj, privacyEmail } = saved.json();
+  assert.deepEqual({ legalName, cnpj, privacyEmail }, { legalName: "Guarda Bem Self Storage Ltda.", cnpj: "12.ABC.345/01DE-35", privacyEmail: "privacidade@guardabem.com.br" });
+  // A request that leaves the fields out keeps them.
+  assert.equal((await put({})).json().cnpj, "12.ABC.345/01DE-35");
+
+  const policy = await app.inject({ method: "GET", url: "/api/public/v1/privacy?empresa=demo-tenant" });
+  assert.equal(policy.statusCode, 200);
+  assert.deepEqual(policy.json(), { name: "Operação de demonstração", legalName: "Guarda Bem Self Storage Ltda.", cnpj: "12.ABC.345/01DE-35", privacyEmail: "privacidade@guardabem.com.br", whatsapp: null });
+  assert.equal(policy.headers["cache-control"], "no-cache");
+  assert.equal((await app.inject({ method: "GET", url: "/api/public/v1/privacy?empresa=nao-existe" })).statusCode, 404);
+  assert.equal((await app.inject({ method: "GET", url: "/api/public/v1/privacy?empresa=" + encodeURIComponent("a b/c") })).statusCode, 400);
+
+  // Numeric CNPJ too; blank or null clears.
+  assert.equal((await put({ cnpj: "11222333000181" })).json().cnpj, "11.222.333/0001-81");
+  const cleared = (await put({ legalName: "", cnpj: " ", privacyEmail: null })).json();
+  assert.deepEqual([cleared.legalName, cleared.cnpj, cleared.privacyEmail], [null, null, null]);
+});
+
+test("team quotes: list, search, detail with photos, status changes; other operations see nothing", { skip }, async () => {
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes" })).statusCode, 401);
+  const owner = quoteOwner;
+  const list = await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: owner } });
+  assert.equal(list.statusCode, 200, list.body);
+  assert.equal(list.json().newCount, 2);
+  const [latest, older] = list.json().quotes;
+  assert.equal(latest.name, "Bruno");
+  assert.equal(older.name, "Ana Souza");
+  assert.ok(latest.totalVolumeM3 > 0);
+  const search = await app.inject({ method: "GET", url: "/api/v1/quotes?q=" + older.code.slice(3).toLowerCase(), headers: { cookie: owner } });
+  assert.deepEqual(search.json().quotes.map((q: { id: string }) => q.id), [older.id]);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes?q=%25", headers: { cookie: owner } })).json().quotes.length, 0);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes?status=xyz", headers: { cookie: owner } })).statusCode, 400);
+
+  const detail = await app.inject({ method: "GET", url: `/api/v1/quotes/${older.id}`, headers: { cookie: owner } });
+  assert.equal(detail.statusCode, 200);
+  assert.equal(detail.json().photoIds.length, 2);
+  assert.equal(detail.json().estimate.estimateId, older.estimateId);
+  const photo = await app.inject({ method: "GET", url: `/api/v1/quotes/${older.id}/photos/${detail.json().photoIds[0]}`, headers: { cookie: owner } });
+  assert.equal(photo.statusCode, 200);
+  assert.equal(photo.headers["content-type"], "image/png");
+  assert.deepEqual(photo.rawPayload, PNG_A);
+  // A photo of another estimate is not served through this quote.
+  const otherPhoto = (await app.inject({ method: "GET", url: `/api/v1/quotes/${latest.id}`, headers: { cookie: owner } })).json().photoIds[0];
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/quotes/${older.id}/photos/${otherPhoto}`, headers: { cookie: owner } })).statusCode, 404);
+
+  const changed = await app.inject({ method: "PATCH", url: `/api/v1/quotes/${older.id}`, headers: { cookie: owner }, payload: { status: "em_atendimento", notes: " Ligar à tarde " } });
+  assert.equal(changed.statusCode, 200, changed.body);
+  assert.deepEqual({ status: changed.json().status, notes: changed.json().notes }, { status: "em_atendimento", notes: "Ligar à tarde" });
+  assert.equal((await app.inject({ method: "PATCH", url: `/api/v1/quotes/${older.id}`, headers: { cookie: owner }, payload: { status: "aprovada" } })).statusCode, 400);
+  const filtered = await app.inject({ method: "GET", url: "/api/v1/quotes?status=em_atendimento", headers: { cookie: owner } });
+  assert.deepEqual(filtered.json().quotes.map((q: { id: string }) => q.id), [older.id]);
+  assert.equal(filtered.json().newCount, 1);
+
+  const other = cookiesOf(await login(OTHER, PASSWORD, "10.0.3.7"));
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: other } })).json().quotes.length, 0);
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/quotes/${older.id}`, headers: { cookie: other } })).statusCode, 404);
+  assert.equal((await app.inject({ method: "PATCH", url: `/api/v1/quotes/${older.id}`, headers: { cookie: other }, payload: { status: "perdida" } })).statusCode, 404);
+
+  // Contact data of closed or lost requests is deleted 12 months after the last change.
+  await db.query("UPDATE quote_requests SET status='perdida', updated_at = now() - interval '13 months' WHERE id=$1", [latest.id]);
+  const cleanup = await app.inject({ method: "GET", url: "/api/internal/cleanup", headers: { authorization: "Bearer segredo-do-cron" } });
+  assert.equal(cleanup.json().quotes, 1);
+  assert.equal((await db.query("SELECT 1 FROM quote_requests WHERE id=$1", [latest.id])).rowCount, 0);
+});
+
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {
   const result = await db.query("SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname");
-  assert.equal(result.rows.length, 8);
+  assert.equal(result.rows.length, 9);
   for (const row of result.rows) assert.equal(row.relrowsecurity, true, row.relname);
 });
 
