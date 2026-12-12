@@ -33,6 +33,25 @@ export function readEnv(names: readonly string[]): string | undefined {
 }
 
 /** Which settings are present, without revealing any value. */
+export const VISION_PROVIDERS = ["demo", "openai", "anthropic"] as const;
+export type VisionMode = (typeof VISION_PROVIDERS)[number] | "invalid";
+
+/**
+ * VISION_PROVIDER as one of the known names, or "invalid". The value itself is never shown by the API:
+ * a key pasted into the wrong variable would otherwise be published by /api/readyz and /api/v1/meta.
+ */
+export function visionMode(): VisionMode {
+  const value = (readEnv(ENV.visionProvider) ?? "demo").trim().toLowerCase();
+  return (VISION_PROVIDERS as readonly string[]).includes(value) ? value as VisionMode : "invalid";
+}
+
+/** VISION_PROVIDER holds something that looks like an API key instead of a provider name. */
+export function visionProviderLooksLikeKey(): boolean {
+  const value = readEnv(ENV.visionProvider)?.trim() ?? "";
+  return /^(sk|sb)[-_]/i.test(value) || value.length > 24;
+}
+
+/** What is configured, as true/false only: never a value, since some of them are secrets. */
 export function configPresence(): Record<string, boolean | string> {
   return {
     database: Boolean(readEnv(ENV.databaseUrl)),
@@ -40,7 +59,7 @@ export function configPresence(): Record<string, boolean | string> {
     supabaseKey: Boolean(readEnv(ENV.supabaseKey)),
     cronSecret: Boolean(readEnv(ENV.cronSecret)),
     ownerEmails: Boolean(readEnv(ENV.ownerEmails)),
-    visionProvider: readEnv(ENV.visionProvider) ?? "demo",
+    visionProvider: visionMode(),
     openaiKey: Boolean(readEnv(ENV.openaiKey)),
     anthropicKey: Boolean(readEnv(ENV.anthropicKey)),
   };

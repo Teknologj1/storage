@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describeDatabaseError, ownerEmails, postgresPoolConfig } from "../src/config.js";
 import { SCHEMA_SQL } from "../src/schema.js";
-import { app, normalizeApiPath } from "../src/server.js";
+import { app, closeServices, normalizeApiPath } from "../src/server.js";
 
 after(() => app.close());
 
@@ -102,6 +102,32 @@ test("OWNER_EMAILS accepts commas, spaces, quotes and mixed case", () => {
   }
 });
 
+test("a key pasted into VISION_PROVIDER is never shown by /readyz or /meta", async () => {
+  const previous = process.env.VISION_PROVIDER;
+  const pasted = "sk-proj-" + "FAKEKEYFOR".repeat(6);
+  process.env.VISION_PROVIDER = pasted;
+  try {
+    const ready = await app.inject({ method: "GET", url: "/api/readyz" });
+    assert.equal(ready.statusCode, 503);
+    assert.equal(ready.json().error.code, "vision_provider_invalid");
+    assert.match(ready.json().error.message, /recebeu uma chave de API/);
+    assert.equal(ready.json().config.visionProvider, "invalid");
+    for (const url of ["/api/public/v1/meta", "/api/v1/meta"]) {
+      const meta = await app.inject({ method: "GET", url });
+      assert.equal(meta.json().visionProvider, "invalid");
+      assert.ok(!meta.body.toLowerCase().includes("fakekeyfor"), url);
+    }
+    assert.ok(!ready.body.toLowerCase().includes("fakekeyfor"));
+    // A plain typo gets the plain message.
+    await closeServices();
+    process.env.VISION_PROVIDER = "opneai";
+    assert.match((await app.inject({ method: "GET", url: "/api/readyz" })).json().error.message, /deve ser "demo", "openai" ou "anthropic"/);
+  } finally {
+    if (previous === undefined) delete process.env.VISION_PROVIDER; else process.env.VISION_PROVIDER = previous;
+    await closeServices();
+  }
+});
+
 test("VISION_PROVIDER=anthropic without a key is reported by /readyz; /meta names the provider", async () => {
   const previous = { provider: process.env.VISION_PROVIDER, key: process.env.ANTHROPIC_API_KEY };
   process.env.VISION_PROVIDER = "anthropic";
@@ -116,5 +142,6 @@ test("VISION_PROVIDER=anthropic without a key is reported by /readyz; /meta name
   } finally {
     if (previous.provider === undefined) delete process.env.VISION_PROVIDER; else process.env.VISION_PROVIDER = previous.provider;
     if (previous.key !== undefined) process.env.ANTHROPIC_API_KEY = previous.key;
+    await closeServices();
   }
 });
