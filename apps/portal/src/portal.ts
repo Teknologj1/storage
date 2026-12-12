@@ -55,9 +55,19 @@ function renderBoxes(): void {
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
     ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
     (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
-    (b.available ? "Pausar" : "Ativar") + '</button></td></tr>').join("");
+    (b.available ? "Pausar" : "Ativar") + '</button> <button class="btn light remove" data-id="' + esc(b.id) + '">Remover</button></td></tr>').join("");
   document.querySelectorAll<HTMLButtonElement>(".toggle").forEach((button) => button.addEventListener("click", async () => {
     boxes = boxes.map((b) => b.id === button.dataset.id ? { ...b, available: !b.available } : b);
+    await saveBoxes();
+  }));
+  // Removing replaces the example boxes with the real catalog; to change a size, remove it and add it again.
+  // Estimates already made keep the box they recommended.
+  document.querySelectorAll<HTMLButtonElement>(".remove").forEach((button) => button.addEventListener("click", async () => {
+    const box = boxes.find((b) => b.id === button.dataset.id);
+    if (!box) return;
+    if (boxes.length === 1) { alert("O catálogo precisa de pelo menos um box. Cadastre outro antes de remover este."); return; }
+    if (!confirm("Remover o box \"" + box.label + "\" do catálogo? As estimativas já feitas não mudam.")) return;
+    boxes = boxes.filter((b) => b.id !== box.id);
     await saveBoxes();
   }));
 }

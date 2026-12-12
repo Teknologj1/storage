@@ -102,6 +102,16 @@ body:not(.must-change) .forced-only{display:none!important}.must-change .unforce
  .steps .card{padding:13px 15px}.card{padding:16px}.formgrid{grid-template-columns:1fr}
  .sectionhead{align-items:flex-start;flex-wrap:wrap}.sectionhead .btn{white-space:nowrap}
  .btn{min-height:42px}
+ /* Boxes: each box as a card (name and availability, sizes, door, Pausar and Remover). */
+ #boxes table{min-width:0}#boxes thead{display:none}
+ #boxes tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:13px 14px;border-bottom:1px solid var(--line);align-items:center}
+ #boxes tbody tr:last-child{border-bottom:0}#boxes tbody td{border:0;padding:0}
+ #boxes tbody td:nth-child(1){grid-area:1/1}#boxes tbody td:nth-child(6){grid-area:1/2;justify-self:end}
+ #boxes tbody td:nth-child(2){grid-column:1/3;grid-row:2;color:var(--muted)}#boxes tbody td:nth-child(2)::before{content:"Medidas úteis "}
+ #boxes tbody td:nth-child(3){grid-area:3/1;color:var(--muted)}#boxes tbody td:nth-child(3)::before{content:"Área "}
+ #boxes tbody td:nth-child(4){grid-area:3/2;justify-self:end;color:var(--muted)}#boxes tbody td:nth-child(4)::before{content:"Volume "}
+ #boxes tbody td:nth-child(5){grid-column:1/3;grid-row:4;color:var(--muted)}#boxes tbody td:nth-child(5)::before{content:"Porta "}
+ #boxes tbody td:nth-child(7){grid-column:1/3;grid-row:5;display:flex;gap:8px;margin-top:6px}#boxes tbody td:nth-child(7) .btn{flex:1}
  /* Cotações: each request as a card (code and status, client, box, items, date and Abrir). */
  #quotes table{min-width:0}#quotes thead{display:none}
  #quotes tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;padding:13px 14px;border-bottom:1px solid var(--line);align-items:center}
