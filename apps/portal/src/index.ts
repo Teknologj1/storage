@@ -157,7 +157,8 @@ class SpaceEstimatorElement extends HTMLElement {
       '.close{border:0;background:transparent;font-size:22px;cursor:pointer;color:#65736d}.body{padding:18px;overflow:auto;container-type:inline-size}h2{font-size:21px;margin:0 0 6px}.muted{color:#65736d;font-size:13px}' +
       '.drop{margin:16px 0;border:1px dashed #a9c1b0;border-radius:12px;padding:22px;text-align:center;background:#f8faf7}.files{font-size:12px;color:#65736d;margin:8px 0}' +
       '.pick{display:inline-block;border:1px solid #185c46;border-radius:8px;padding:9px 13px;color:#185c46;font-weight:700;cursor:pointer;background:#fff}.pick:focus-within{outline:2px solid #185c46;outline-offset:2px}' +
-      '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.consentline{display:block;margin:10px 0 14px}' +
+      '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.picks{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}.pick.camera{display:none;background:#185c46;color:#fff}@media (pointer:coarse){.pick.camera{display:inline-block}}' +
+      '.thumbs{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:4px 0 6px}.thumb{position:relative;width:64px;height:64px;border-radius:9px;overflow:hidden;border:1px solid #d5e2d9;background:#edf5ee;display:flex;align-items:center;justify-content:center;font-size:11px;color:#3d4a45;font-weight:700}.thumb img{width:100%;height:100%;object-fit:cover}.thumb button{position:absolute;top:2px;right:2px;width:22px;height:22px;border:0;border-radius:50%;background:#18221fcc;color:#fff;font-size:14px;line-height:1;cursor:pointer;padding:0}.consentline{display:block;margin:10px 0 14px}' +
       '.primary{border:0;border-radius:8px;padding:10px 13px;background:#185c46;color:white;font-weight:700;cursor:pointer}.notice{margin:12px 0;padding:10px;border-radius:8px;background:#fff6e9;color:#76542e;font-size:12px}' +
       '.resultbox{margin:12px 0;padding:15px;border-radius:12px;background:#edf5ee}.resultbox strong{font-size:20px}.line{padding:5px 0}' +
       '.itemvol{font-size:12px;color:#185c46;font-weight:800;white-space:nowrap}.invwrap{overflow-x:auto;margin:10px -4px 4px;padding:0 4px}.inventory{width:100%;border-collapse:collapse;font-size:13px}.inventory th,.inventory td{padding:6px 4px;border-bottom:1px solid #e4eae5;text-align:center;vertical-align:middle}.inventory thead th{font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:#65736d;font-weight:800;white-space:nowrap;border-bottom:2px solid #dce5de}.inventory tbody th{text-align:left;font-weight:700;min-width:84px}.invwrap .inventory tbody th,.invwrap .inventory thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:6px 0 6px -6px #1232}.items .inventory td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}.items .inventory td:last-child{white-space:nowrap}@container (max-width:470px){.inventory .nameinput{min-width:0}.invwrap .inventory thead{display:none}.invwrap .inventory tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 84px;gap:4px 6px;align-items:end;padding:10px 0;border-bottom:1px solid #e4eae5}.invwrap .inventory tbody th{grid-column:1/4;grid-row:1;position:static;box-shadow:none;border:0;padding:0;min-width:0;font-size:14px}.invwrap .inventory td{border:0;padding:0;text-align:left}.invwrap .inventory td.vol{grid-column:4;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.del{grid-column:5;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.vol::before,.invwrap .inventory td.del::before{display:none}.invwrap .inventory td::before{content:attr(data-label);display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#65736d;font-weight:800;margin-bottom:2px}.invwrap .inventory input[type=number],.invwrap .inventory select{width:100%}.items .inventory{font-size:12px}.items .inventory th,.items .inventory td{padding:6px 2px}.items .inventory thead th{white-space:normal;letter-spacing:.02em}.items .inventory tbody th{min-width:0}}.inventory input[type=number]{width:52px;padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;text-align:center;background:#fff}.inventory input[type=number]:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory select{padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;background:#fff;color:#18221f;cursor:pointer}.inventory select:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.legend{margin:6px 0 0;font-size:12px}.totals{display:flex;flex-direction:column;gap:2px;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f1f6f2;border:1px solid #d5e2d9;border-left:4px solid #185c46;color:#18221f;font-size:13px}.totlabel{font-size:10px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:#65736d}.totvalues{display:flex;flex-wrap:wrap;gap:4px 16px}.totvalues b{font-size:16px}.primary.wide{display:block;width:100%;padding:13px 16px;font-size:15px;box-shadow:0 6px 16px rgba(24,92,70,.25)}.primary:hover{background:#0f4433}.primary:disabled{opacity:.6;cursor:wait}.items{margin-top:10px}.invscroll{overflow-x:auto}.items summary{cursor:pointer;font-weight:700;color:#185c46;padding:4px 0}' +
@@ -180,7 +181,7 @@ class SpaceEstimatorElement extends HTMLElement {
       '<div class="head"><span>Encontre seu box ideal</span><button class="close" aria-label="Fechar">×</button></div>' +
       '<div class="body"><h2>Envie fotos dos itens</h2><div class="muted">Envie fotos ou vídeo curto (até 60 s). Do vídeo, extraímos até 8 quadros no seu navegador. Você revisa os itens antes da recomendação.</div>' +
       '<div class="tips"><b>Para uma boa análise</b><ul><li>Fotografe o cômodo inteiro, de 2 a 8 ângulos diferentes.</li><li>Deixe uma porta ou um móvel conhecido aparecer: ajuda a medir.</li><li>Use boa luz. O que está dentro de armários você inclui depois, na lista.</li><li>No vídeo, ande devagar (até 60 s).</li></ul></div>' +
-      '<div class="drop"><label class="pick"><input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>Escolher fotos ou vídeo</label><div class="files">Nenhuma foto selecionada</div><label class="line consentline"><input class="consent" type="checkbox"> <span class="consenttext">Autorizo o uso temporário das fotos ou dos quadros do vídeo para esta estimativa.</span> <a class="privacylink" target="_blank" rel="noopener">Política de privacidade</a></label><button class="primary analyze">Estimar meu espaço</button></div>' +
+      '<div class="drop"><div class="picks"><label class="pick camera"><input class="camerainput" type="file" accept="image/*" capture="environment">Tirar foto</label><label class="pick"><input class="galleryinput" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple><span class="picklabel">Escolher fotos ou vídeo</span></label></div><div class="files" aria-live="polite">Nenhuma foto selecionada</div><div class="thumbs"></div><label class="line consentline"><input class="consent" type="checkbox"> <span class="consenttext">Autorizo o uso temporário das fotos ou dos quadros do vídeo para esta estimativa.</span> <a class="privacylink" target="_blank" rel="noopener">Política de privacidade</a></label><button class="primary analyze">Estimar meu espaço</button></div>' +
       '<div class="notice privacy">As fotos ficam guardadas de forma privada e são excluídas automaticamente depois de 24 horas.</div><div class="result"></div></div></section>' +
       '<datalist id="typical-items">' + TYPICAL_ITEMS.map((typical) => '<option value="' + typical.name + '"></option>').join("") + '</datalist>';
 
@@ -190,17 +191,53 @@ class SpaceEstimatorElement extends HTMLElement {
     this.root.querySelector(".launch")!.addEventListener("click", () => panel.classList.add("open"));
     this.root.querySelector(".close")!.addEventListener("click", () => panel.classList.remove("open"));
     void this.showProvider();
-    const input = this.root.querySelector('input[type="file"]') as HTMLInputElement;
-    input.addEventListener("change", () => {
-      const selected = [...(input.files ?? [])];
-      const videos = selected.filter((file) => file.type.startsWith("video/")).length;
+    // Each photo taken or chosen is added to the list (the phone camera returns one photo at a time), until 8.
+    const selected: Array<{ file: File; url: string | null }> = [];
+    const renderSelection = () => {
+      const videos = selected.filter(({ file }) => file.type.startsWith("video/")).length;
       const photos = selected.length - videos;
       const parts = [photos ? photos + (photos === 1 ? " foto" : " fotos") : "", videos ? videos + (videos === 1 ? " vídeo" : " vídeos") : ""].filter(Boolean);
-      this.root.querySelector(".files")!.textContent = parts.length ? (selected.length === 1 ? "Arquivo selecionado: " : "Arquivos selecionados: ") + parts.join(" e ") : "Nenhuma foto selecionada";
-    });
+      this.root.querySelector(".files")!.textContent = parts.length
+        ? parts.join(" e ") + (selected.length < 8 ? ". Pode tirar ou escolher mais (até 8)." : ". Limite de 8 atingido.")
+        : "Nenhuma foto selecionada";
+      this.root.querySelector(".picklabel")!.textContent = selected.length ? "Adicionar da galeria" : "Escolher fotos ou vídeo";
+      const thumbs = this.root.querySelector(".thumbs")!;
+      thumbs.replaceChildren(...selected.map((entry, index) => {
+        const tile = document.createElement("div");
+        tile.className = "thumb";
+        if (entry.url) {
+          const img = document.createElement("img");
+          img.src = entry.url; img.alt = "Foto " + (index + 1);
+          tile.append(img);
+        } else tile.append(entry.file.type.startsWith("video/") ? "Vídeo" : "Foto");
+        const remove = document.createElement("button");
+        remove.type = "button"; remove.textContent = "×";
+        remove.setAttribute("aria-label", "Remover " + (entry.file.type.startsWith("video/") ? "vídeo " : "foto ") + (index + 1));
+        remove.addEventListener("click", () => {
+          if (entry.url) URL.revokeObjectURL(entry.url);
+          selected.splice(selected.indexOf(entry), 1);
+          renderSelection();
+        });
+        tile.append(remove);
+        return tile;
+      }));
+    };
+    for (const input of this.root.querySelectorAll<HTMLInputElement>(".camerainput, .galleryinput")) {
+      input.addEventListener("change", () => {
+        const result = this.root.querySelector(".result")!;
+        result.textContent = "";
+        for (const file of [...(input.files ?? [])]) {
+          if (selected.length >= 8) { result.textContent = "Use no máximo 8 fotos. Remova uma para trocar."; break; }
+          if (selected.some(({ file: f }) => f.name === file.name && f.size === file.size && f.lastModified === file.lastModified)) continue;
+          selected.push({ file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : null });
+        }
+        input.value = ""; // the same input can be used again for the next photo
+        renderSelection();
+      });
+    }
     const analyze = this.root.querySelector(".analyze") as HTMLButtonElement;
     analyze.addEventListener("click", async () => {
-      const files = [...(input.files ?? [])];
+      const files = selected.map(({ file }) => file);
       const result = this.root.querySelector(".result")!;
       if (!this.getAttribute("tenant-id") || files.length < 1 || files.length > 8) {
         result.textContent = files.length > 8 ? "Selecione no máximo oito fotos." : "Selecione fotos ou um vídeo compatível.";
