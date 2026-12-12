@@ -199,7 +199,9 @@ test("customer page: a session per visitor, limited to its own estimates", { ski
   // The operation sees the customer's estimate, recorded as coming from the public page.
   const owner = cookiesOf(await login(OWNER));
   const list = await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: owner } });
-  assert.ok(list.json().some((e: { estimateId: string }) => e.estimateId === id));
+  const listed = list.json().find((e: { estimateId: string }) => e.estimateId === id);
+  assert.equal(listed.origin, "customer");
+  assert.equal(listed.quote, null);
   const audit = await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/audit`, headers: { cookie: owner } });
   const actors = Object.fromEntries(audit.json().map((e: { type: string; actor: string }) => [e.type, e.actor]));
   assert.deepEqual(actors, {
@@ -509,6 +511,8 @@ test("owners delete a quote: contact data and old photos go, recent photos back 
   const again = await request();
   assert.equal(again.statusCode, 201, again.body);
   assert.notEqual(again.json().code, requested.json().code);
+  const history = (await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: quoteOwner } })).json();
+  assert.deepEqual(history.find((e: { estimateId: string }) => e.estimateId === id).quote?.code, again.json().code);
 });
 
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {

@@ -50,7 +50,7 @@ document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEven
 document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventListener("click", () => go(el.dataset.go!)));
 
 function renderBoxes(): void {
-  $("#boxCount").textContent = String(boxes.length);
+  $("#boxCount").textContent = String(boxes.filter((b) => b.available).length);
   $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span></td><td>' +
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
     ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
@@ -77,21 +77,74 @@ function boxCell(e: any): string {
   if (!box) return "Atendimento";
   return '<strong>' + esc(box.label) + '</strong><small>' + formatNumber(boxFloorAreaM2(box), 1) + ' m² · ' + formatNumber(boxVolumeM3(box), 1) + ' m³</small>';
 }
+const ORIGIN = { customer: "Cliente (link)", team: "Equipe" } as Record<string, string>;
+const quoteCell = (e: any) => e.quote ? '<strong>' + esc(e.quote.code) + '</strong><small>' + esc(QUOTE_STATUS[e.quote.status] ?? e.quote.status) + '</small>' : '<span class="muted">—</span>';
+/** One estimate per row (home and history); the whole row opens the estimate. */
+function estimateRows(list: any[]): string {
+  return list.map((e) => '<tr data-estimate="' + esc(e.estimateId) + '"><td>' + (e.createdAt ? esc(dateTime(e.createdAt)) : "—") + '</td><td>' +
+    esc(ORIGIN[e.origin] ?? "—") + '</td><td>' + e.items.length + (e.items.length === 1 ? " item" : " itens") + '<small>' + formatNumber(e.estimatedFloorAreaM2) + ' m² · ' +
+    formatNumber(e.totalVolumeM3) + ' m³</small></td><td>' + boxCell(e) + '</td><td><span class="badge">' + esc(statusLabel(e.status)) + '</span></td><td>' + quoteCell(e) +
+    '</td><td><button class="btn light" type="button">Abrir</button></td></tr>').join("");
+}
+function bindEstimateRows(selector: string): void {
+  document.querySelectorAll<HTMLElement>(selector + " [data-estimate]").forEach((row) => row.addEventListener("click", () => void openEstimate(row.dataset.estimate!)));
+}
 function renderHistory(): void {
-  const rows = estimates.map((e) => '<tr><td>' + esc(e.estimateId.slice(0, 8)) + '</td><td>' +
-    (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + e.items.length + '</td><td>' + formatNumber(e.estimatedFloorAreaM2) +
-    ' m²</td><td>' + formatNumber(e.totalVolumeM3) + ' m³</td><td>' + boxCell(e) + '</td><td>' + esc(statusLabel(e.status)) + '</td></tr>').join("");
-  $("#historyRows").innerHTML = rows || '<tr><td colspan="7" class="muted">Nenhuma estimativa registrada.</td></tr>';
+  $("#historyRows").innerHTML = estimateRows(estimates) || '<tr><td colspan="7" class="muted">Nenhuma estimativa registrada.</td></tr>';
+  bindEstimateRows("#historyRows");
 }
 function renderHome(): void {
-  $("#boxCount").textContent = String(boxes.length);
+  $("#boxCount").textContent = String(boxes.filter((b) => b.available).length);
   $("#estimateCount").textContent = String(estimates.length);
-  $("#recommendedCount").textContent = String(estimates.filter((e) => e.status === "recommended").length);
   // The API lists estimates newest first.
-  const rows = estimates.slice(0, 5).map((e) => '<tr><td>' + esc(e.estimateId.slice(0, 8)) +
-    '</td><td>' + (e.createdAt ? new Date(e.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + formatNumber(e.estimatedFloorAreaM2) + ' m² · ' +
-    formatNumber(e.totalVolumeM3) + ' m³</td><td>' + boxCell(e) + '</td><td><span class="badge">' + esc(statusLabel(e.status)) + '</span></td></tr>').join("");
-  $("#recentRows").innerHTML = rows || '<tr><td colspan="5" class="muted">Nenhuma estimativa por enquanto.</td></tr>';
+  $("#recentRows").innerHTML = estimateRows(estimates.slice(0, 5)) || '<tr><td colspan="7" class="muted">Nenhuma estimativa por enquanto.</td></tr>';
+  bindEstimateRows("#recentRows");
+}
+async function refreshEstimates(): Promise<void> {
+  try {
+    estimates = await api("/v1/estimates");
+    renderHome(); renderHistory();
+  } catch (error) { handleFailure(error, "Falha ao atualizar o histórico"); }
+}
+
+/** Estimate detail (Histórico): numbers, box, items and how to store them, notes, and a link to its quote. */
+async function openEstimate(id: string): Promise<void> {
+  go("history");
+  const detail = $("#estimateDetail");
+  detail.hidden = false;
+  let e = estimates.find((item) => item.estimateId === id);
+  if (!e) {
+    detail.innerHTML = '<p class="muted">Carregando estimativa...</p>';
+    try { e = await api("/v1/estimates/" + encodeURIComponent(id)); }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+      detail.innerHTML = '<p class="formmsg">' + esc(error instanceof Error ? error.message : "Não foi possível abrir a estimativa.") + '</p>';
+      return;
+    }
+  }
+  const box = e.recommendation?.box;
+  const used = box ? Math.min(100, Math.round(e.estimatedFloorAreaM2 / boxFloorAreaM2(box) * 100)) : null;
+  const items = (e.items ?? []).map((item: any) => '<tr><td>' + esc(categoryLabel(item.category)) + '</td><td>' + item.quantity + '</td><td>' +
+    [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + storageLabel(item) + '</td><td>' +
+    formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
+  detail.innerHTML =
+    '<div class="qhead"><div><div class="muted">Estimativa de ' + (e.createdAt ? esc(dateTime(e.createdAt)) : "—") + (e.origin ? ' · ' + esc(ORIGIN[e.origin] ?? "") : "") + '</div>' +
+    '<div class="qtitle">' + esc(box?.label ?? "Sem box compatível") + '</div></div><div class="linkrow">' +
+    (e.quote ? '<button class="btn" type="button" id="estimateQuote">Abrir cotação ' + esc(e.quote.code) + '</button>' : '<span class="muted">Sem pedido de cotação</span>') +
+    '<button class="btn light" type="button" id="closeEstimate">Fechar</button></div></div>' +
+    '<div class="qgrid"><div><h3>Resultado</h3><dl class="kv"><dt>Situação</dt><dd>' + esc(statusLabel(e.status)) + '</dd><dt>Área dos itens</dt><dd>' + formatNumber(e.estimatedFloorAreaM2) +
+    ' m²</dd><dt>Volume</dt><dd>' + formatNumber(e.totalVolumeM3) + ' m³</dd>' +
+    (box ? '<dt>Box</dt><dd>' + formatNumber(boxFloorAreaM2(box), 1) + ' m² · ' + formatNumber(boxVolumeM3(box), 1) + ' m³ · ocupa cerca de ' + used + '% do piso</dd>' : "") +
+    (e.quote ? '<dt>Cotação</dt><dd>' + esc(e.quote.code) + ' · ' + esc(QUOTE_STATUS[e.quote.status] ?? e.quote.status) + '</dd>' : "") + '</dl>' +
+    (e.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") + '</div>' +
+    '<div><h3>Itens</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Guardar</th><th>Volume</th></tr></thead><tbody>' +
+    (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
+  $("#closeEstimate").addEventListener("click", () => { detail.hidden = true; detail.replaceChildren(); });
+  if (e.quote) {
+    const quoteId = e.quote.id;
+    $("#estimateQuote").addEventListener("click", () => { go("quotes"); void openQuote(quoteId); });
+  }
+  detail.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 async function saveBoxes(): Promise<void> {
   try {
@@ -121,12 +174,7 @@ $("#boxForm").addEventListener("submit", async (event) => {
   boxes.push(box); await saveBoxes(); form.reset();
   $("#boxPreview").textContent = "Área e volume aparecem aqui.";
 });
-document.addEventListener("space-estimate-created", async () => {
-  try {
-    estimates = await api("/v1/estimates");
-    renderHome(); renderHistory();
-  } catch (error) { handleFailure(error, "Falha ao atualizar o histórico"); }
-});
+document.addEventListener("space-estimate-created", () => void refreshEstimates());
 
 // ---------------------------------------------------------------------------
 // Session
@@ -163,6 +211,7 @@ function applySession(session: SessionInfo): void {
   $("#who").textContent = session.user.email;
   $("#accountEmail").textContent = session.user.email;
   $("#tenantName").textContent = session.tenant.name;
+  $("#homeTitle").textContent = session.tenant.name;
   document.querySelector("space-estimator")?.setAttribute("tenant-id", tenantId);
   const link = location.origin + (session.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId));
   ($("#customerLink") as HTMLInputElement).value = link;
@@ -423,6 +472,7 @@ let tenantInfo: {
 
 function showNewQuotes(count: number): void {
   document.querySelectorAll<HTMLElement>(".navcount").forEach((el) => { el.hidden = count === 0; el.textContent = String(count); });
+  $("#newQuoteCount").textContent = String(count);
   const note = $("#newQuotesNote");
   note.hidden = count === 0;
   note.replaceChildren();
@@ -494,7 +544,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     '<div class="qhead"><div><div class="muted">Pedido em ' + esc(dateTime(quote.createdAt)) + '</div><div class="qcode">' + esc(quote.code) + '</div></div><div class="linkrow">' +
     '<a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="' + esc("https://wa.me/" + quote.whatsapp + "?text=" + encodeURIComponent(reply)) + '">Responder no WhatsApp</a>' +
     (quote.email ? '<a class="btn light" style="text-decoration:none" href="' + esc("mailto:" + quote.email + "?subject=" + encodeURIComponent("Cotação " + quote.code)) + '">E-mail</a>' : "") +
-    '<button class="btn danger owner-only" type="button" id="deleteQuote">Excluir</button><button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
+    '<button class="btn light" type="button" id="quoteEstimate">Ver estimativa</button><button class="btn danger owner-only" type="button" id="deleteQuote">Excluir</button><button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
     '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv"><dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
     '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
     formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd></dl>' +
@@ -508,6 +558,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
   ($("#qNotes") as HTMLTextAreaElement).value = quote.notes ?? "";
   $("#closeQuote").addEventListener("click", () => { $("#quoteDetail").hidden = true; $("#quoteDetail").replaceChildren(); });
+  $("#quoteEstimate").addEventListener("click", () => void openEstimate(quote.estimateId));
   // Owners: removes the customer's contact data; the photos go back to the 24-hour rule and the estimate stays in the history.
   $("#deleteQuote").addEventListener("click", async (event) => {
     if (!confirm("Excluir a cotação " + quote.code + "? O nome, o WhatsApp e o e-mail do cliente são apagados, e as fotos são excluídas (ou ficam só até completar 24 horas do envio). A estimativa continua no histórico. Não dá para desfazer.")) return;
@@ -518,7 +569,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
       $("#quoteDetail").hidden = true;
       $("#quoteDetail").replaceChildren();
       formMessage("#quotesMsg", "Cotação " + quote.code + " excluída.", true);
-      await loadQuotes();
+      await Promise.all([loadQuotes(), refreshEstimates()]);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
       button.disabled = false;
@@ -535,7 +586,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
         body: JSON.stringify({ status: ($("#qStatus") as HTMLSelectElement).value, notes: ($("#qNotes") as HTMLTextAreaElement).value }),
       });
       formMessage("#quoteMsg", "Salvo.", true);
-      await loadQuotes();
+      await Promise.all([loadQuotes(), refreshEstimates()]);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
       formMessage("#quoteMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
@@ -616,6 +667,7 @@ $("#operationForm").addEventListener("submit", async (event) => {
     clearOperationEdits();
     fillOperation();
     $("#tenantName").textContent = tenantInfo!.name;
+    $("#homeTitle").textContent = tenantInfo!.name;
     if (current) current.tenant.name = tenantInfo!.name;
     showWhatsappNote();
     formMessage("#operationMsg", "Dados salvos. O cliente já vê o novo nome" + (tenantInfo!.whatsapp ? " e o botão do WhatsApp." : "."), true);

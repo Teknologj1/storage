@@ -226,6 +226,7 @@ paths:
   /v1/estimates:
     get:
       summary: Listar histórico da operação (inclui as estimativas feitas pela página pública)
+      description: As 200 mais recentes. Cada item é um EstimateResult com `origin` (`customer` = link do cliente, `team` = equipe) e `quote` (`{id, code, status}` do pedido de cotação, ou null).
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
       responses:

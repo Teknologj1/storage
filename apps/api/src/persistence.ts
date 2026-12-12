@@ -22,6 +22,11 @@ export interface QuoteRecord {
   id: string; tenantId: string; estimateId: string; code: string; name: string; whatsapp: string; email: string | null;
   status: QuoteStatus; notes: string; createdAt: string; updatedAt: string;
 }
+/** An estimate in the team's history: made by the customer (public page) or by the team, and its quote request. */
+export interface EstimateListItem extends EstimateResult {
+  origin: "customer" | "team";
+  quote: { id: string; code: string; status: QuoteStatus } | null;
+}
 /** A quote in the team's list, with the estimate's numbers. */
 export interface QuoteSummary extends QuoteRecord {
   boxLabel: string | null; totalVolumeM3: number; estimatedFloorAreaM2: number; estimateStatus: EstimateResult["status"];
@@ -300,9 +305,17 @@ export class PostgresStore implements AuditRepository {
     const r = await this.pool.query("SELECT count(*)::int AS n FROM estimates WHERE tenant_id=$1 AND created_at > now() - make_interval(hours => $2)", [tenantId, hours]);
     return Number(r.rows[0].n);
   }
-  async listEstimates(tenantId: string): Promise<EstimateResult[]> {
-    const r = await this.pool.query("SELECT result FROM estimates WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200", [tenantId]);
-    return r.rows.map((row) => row.result as EstimateResult);
+  /** History: newest first, with where it came from and the quote request made for it, if any. */
+  async listEstimates(tenantId: string): Promise<EstimateListItem[]> {
+    const r = await this.pool.query(
+      `SELECT e.result, e.customer_session_id IS NOT NULL AS from_customer, q.id AS quote_id, q.code AS quote_code, q.status AS quote_status
+       FROM estimates e LEFT JOIN quote_requests q ON q.estimate_id=e.id AND q.tenant_id=e.tenant_id
+       WHERE e.tenant_id=$1 ORDER BY e.created_at DESC LIMIT 200`, [tenantId]);
+    return r.rows.map((row) => ({
+      ...row.result as EstimateResult,
+      origin: row.from_customer ? "customer" : "team",
+      quote: row.quote_id ? { id: row.quote_id, code: row.quote_code, status: row.quote_status } : null,
+    }));
   }
   async append(event: AuditEvent): Promise<void> {
     await this.pool.query(
