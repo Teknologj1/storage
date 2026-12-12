@@ -272,6 +272,37 @@ paths:
       responses:
         "200": { description: Eventos append-only da estimativa }
         "404": { description: Estimativa não encontrada nesta operação }
+  /v1/estimates/{id}/photos:
+    get:
+      summary: Fotos da estimativa que ainda estão guardadas
+      parameters:
+        - $ref: "#/components/parameters/EstimateId"
+      responses:
+        "200":
+          description: "Ids das fotos (24 horas, ou 30 dias com cotação pedida)"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  photoIds: { type: array, items: { type: string, format: uuid } }
+                  photoCount: { type: integer }
+        "404": { description: Estimativa não encontrada nesta operação }
+  /v1/estimates/{id}/photos/{assetId}:
+    get:
+      summary: Bytes de uma foto da estimativa (sem link público)
+      parameters:
+        - $ref: "#/components/parameters/EstimateId"
+        - in: path
+          name: assetId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Imagem JPEG, PNG ou WebP (`cache-control: private`)"
+          content:
+            image/*: { schema: { type: string, format: binary } }
+        "404": { description: "`photo_not_found`: não é desta estimativa ou já foi excluída pelo prazo" }
   /public/v1/sessions:
     post:
       summary: Abrir atendimento na página pública (/estimar/ ou /estimar/?empresa=<operação>)

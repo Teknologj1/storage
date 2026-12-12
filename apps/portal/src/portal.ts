@@ -55,7 +55,8 @@ function renderBoxes(): void {
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
     ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
     (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
-    (b.available ? "Pausar" : "Ativar") + '</button> <button class="btn light remove" data-id="' + esc(b.id) + '">Remover</button></td></tr>').join("");
+    (b.available ? "Pausar" : "Ativar") + '</button> <button class="btn light edit" data-id="' + esc(b.id) + '">Editar</button> <button class="btn light remove" data-id="' + esc(b.id) + '">Remover</button></td></tr>').join("");
+  document.querySelectorAll<HTMLButtonElement>("#boxRows .edit").forEach((button) => button.addEventListener("click", () => startBoxEdit(button.dataset.id!)));
   document.querySelectorAll<HTMLButtonElement>(".toggle").forEach((button) => button.addEventListener("click", async () => {
     boxes = boxes.map((b) => b.id === button.dataset.id ? { ...b, available: !b.available } : b);
     await saveBoxes();
@@ -90,9 +91,20 @@ function bindEstimateRows(selector: string): void {
   document.querySelectorAll<HTMLElement>(selector + " [data-estimate]").forEach((row) => row.addEventListener("click", () => void openEstimate(row.dataset.estimate!)));
 }
 function renderHistory(): void {
-  $("#historyRows").innerHTML = estimateRows(estimates) || '<tr><td colspan="7" class="muted">Nenhuma estimativa registrada.</td></tr>';
+  const filter = ($("#historyFilter") as HTMLSelectElement).value;
+  const words = ($("#historySearch") as HTMLInputElement).value.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/).filter(Boolean);
+  const text = (e: any) => [e.quote?.code, e.recommendation?.box.label, ...(e.items ?? []).map((item: any) => categoryLabel(item.category))]
+    .filter(Boolean).join(" ").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const shown = estimates.filter((e) =>
+    (filter !== "quote" || e.quote) && (filter !== "noquote" || !e.quote) && (filter !== "customer" || e.origin === "customer") &&
+    (filter !== "team" || e.origin === "team") && (filter !== "nofit" || e.status === "no_fit") &&
+    words.every((word) => text(e).includes(word)));
+  $("#historyRows").innerHTML = estimateRows(shown) || '<tr><td colspan="7" class="muted">' +
+    (estimates.length ? "Nenhuma estimativa encontrada com esse filtro." : "Nenhuma estimativa registrada.") + '</td></tr>';
   bindEstimateRows("#historyRows");
 }
+$("#historySearch").addEventListener("input", renderHistory);
+$("#historyFilter").addEventListener("change", renderHistory);
 function renderHome(): void {
   $("#boxCount").textContent = String(boxes.filter((b) => b.available).length);
   $("#estimateCount").textContent = String(estimates.length);
@@ -136,7 +148,8 @@ async function openEstimate(id: string): Promise<void> {
     ' m²</dd><dt>Volume</dt><dd>' + formatNumber(e.totalVolumeM3) + ' m³</dd>' +
     (box ? '<dt>Box</dt><dd>' + formatNumber(boxFloorAreaM2(box), 1) + ' m² · ' + formatNumber(boxVolumeM3(box), 1) + ' m³ · ocupa cerca de ' + used + '% do piso</dd>' : "") +
     (e.quote ? '<dt>Cotação</dt><dd>' + esc(e.quote.code) + ' · ' + esc(QUOTE_STATUS[e.quote.status] ?? e.quote.status) + '</dd>' : "") + '</dl>' +
-    (e.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") + '</div>' +
+    (e.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") +
+    '<h3 style="margin-top:18px">Fotos</h3><div id="estimatePhotos"><p class="muted">Carregando fotos...</p></div></div>' +
     '<div><h3>Itens</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Guardar</th><th>Volume</th></tr></thead><tbody>' +
     (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
   $("#closeEstimate").addEventListener("click", () => { detail.hidden = true; detail.replaceChildren(); });
@@ -145,6 +158,22 @@ async function openEstimate(id: string): Promise<void> {
     $("#estimateQuote").addEventListener("click", () => { go("quotes"); void openQuote(quoteId); });
   }
   detail.scrollIntoView({ behavior: "smooth", block: "start" });
+  void showEstimatePhotos(id);
+}
+async function showEstimatePhotos(id: string): Promise<void> {
+  const box = document.getElementById("estimatePhotos");
+  if (!box) return;
+  try {
+    const data = await api("/v1/estimates/" + encodeURIComponent(id) + "/photos");
+    const url = (assetId: string) => API + "/v1/estimates/" + encodeURIComponent(id) + "/photos/" + encodeURIComponent(assetId) + "?tenantId=" + encodeURIComponent(tenantId);
+    box.innerHTML = data.photoIds.length
+      ? '<div class="photos">' + data.photoIds.map((assetId: string, i: number) => '<a href="' + esc(url(assetId)) + '" target="_blank" rel="noopener" title="Abrir foto ' + (i + 1) + '"><img src="' + esc(url(assetId)) + '" alt="Foto ' + (i + 1) + '" loading="lazy"></a>').join("") + '</div>' +
+        '<p class="muted">Guardadas por 24 horas, ou 30 dias quando o cliente pede cotação.</p>'
+      : '<p class="muted">' + (data.photoCount ? "As fotos já foram excluídas pelo prazo de guarda." : "Estimativa feita sem fotos (lista preenchida à mão).") + '</p>';
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    box.innerHTML = '<p class="muted">Não foi possível carregar as fotos.</p>';
+  }
 }
 async function saveBoxes(): Promise<void> {
   try {
@@ -160,6 +189,35 @@ $("#boxForm").addEventListener("input", () => {
   if (!(length! > 0 && width! > 0)) { preview.textContent = "Área e volume aparecem aqui."; return; }
   preview.textContent = "Área " + formatNumber(length! * width!, 1) + " m²" + (height! > 0 ? " · Volume " + formatNumber(length! * width! * height!, 1) + " m³" : "");
 });
+// Editing a box fills the form with its sizes; the ID stays (estimates already made keep the box they recommended).
+let editingBoxId: string | null = null;
+function startBoxEdit(id: string): void {
+  const box = boxes.find((b) => b.id === id);
+  if (!box) return;
+  editingBoxId = id;
+  const form = $("#boxForm") as HTMLFormElement;
+  const set = (name: string, value: string | number) => { (form.elements.namedItem(name) as HTMLInputElement).value = String(value); };
+  set("id", box.id); set("label", box.label); set("length", box.usableLengthM); set("width", box.usableWidthM);
+  set("height", box.usableHeightM); set("doorWidth", box.doorWidthM); set("doorHeight", box.doorHeightM);
+  (form.elements.namedItem("id") as HTMLInputElement).readOnly = true;
+  form.closest(".card")!.querySelector("h2")!.textContent = "Editar " + box.label;
+  $("#boxSubmit").textContent = "Salvar alterações";
+  $("#boxCancel").hidden = false;
+  form.dispatchEvent(new Event("input"));
+  form.scrollIntoView({ behavior: "smooth", block: "center" });
+  (form.elements.namedItem("label") as HTMLInputElement).focus();
+}
+function endBoxEdit(): void {
+  editingBoxId = null;
+  const form = $("#boxForm") as HTMLFormElement;
+  form.reset();
+  (form.elements.namedItem("id") as HTMLInputElement).readOnly = false;
+  form.closest(".card")!.querySelector("h2")!.textContent = "Adicionar box";
+  $("#boxSubmit").textContent = "Salvar box";
+  $("#boxCancel").hidden = true;
+  $("#boxPreview").textContent = "Área e volume aparecem aqui.";
+}
+$("#boxCancel").addEventListener("click", endBoxEdit);
 $("#boxForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget as HTMLFormElement;
@@ -170,6 +228,12 @@ $("#boxForm").addEventListener("submit", async (event) => {
     usableHeightM: Number(data.get("height")), doorWidthM: Number(data.get("doorWidth")),
     doorHeightM: Number(data.get("doorHeight")), available: true,
   };
+  if (editingBoxId) {
+    const previous = boxes.find((b) => b.id === editingBoxId);
+    boxes = boxes.map((b) => b.id === editingBoxId ? { ...box, id: editingBoxId!, available: previous?.available ?? true } : b);
+    await saveBoxes(); endBoxEdit();
+    return;
+  }
   if (boxes.some((b) => b.id === box.id)) { alert("Já existe um box com esse ID."); return; }
   boxes.push(box); await saveBoxes(); form.reset();
   $("#boxPreview").textContent = "Área e volume aparecem aqui.";

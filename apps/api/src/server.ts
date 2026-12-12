@@ -979,6 +979,23 @@ app.get("/api/v1/estimates", async (request, reply) => {
   const { store } = await getServices();
   return store.listEstimates(principal.tenantId);
 });
+// Photos of an estimate for the team, while they are kept (24 hours, or 30 days once a quote is requested).
+app.get<{ Params: { id: string } }>("/api/v1/estimates/:id/photos", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store } = await getServices();
+  const estimate = await findEstimate(store, principal, request.params.id);
+  const photoIds = (await store.getAssets(principal.tenantId, estimate.photoAssetIds)).map((asset) => asset.assetId);
+  return { photoIds, photoCount: estimate.photoAssetIds.length };
+});
+app.get<{ Params: { id: string; assetId: string } }>("/api/v1/estimates/:id/photos/:assetId", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store, images } = await getServices();
+  const estimate = await findEstimate(store, principal, request.params.id);
+  const asset = estimate.photoAssetIds.includes(request.params.assetId) ? await store.getAsset(principal.tenantId, request.params.assetId) : undefined;
+  if (!asset) return reply.code(404).send({ error: "photo_not_found", message: "Foto não encontrada ou já excluída pelo prazo de guarda." });
+  const image = await images.read(asset);
+  return reply.header("cache-control", "private, max-age=300").header("x-content-type-options", "nosniff").type(image.mimeType).send(image.bytes);
+});
 app.get<{ Params: { id: string } }>("/api/v1/estimates/:id/audit", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store } = await getServices();
