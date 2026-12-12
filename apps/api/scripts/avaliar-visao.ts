@@ -26,7 +26,7 @@ const MAX_PHOTO_BYTES = 3 * 1024 * 1024;
 /** US$ per million tokens (input, output). Others: PRECO_OPENAI=entrada/saida or PRECO_ANTHROPIC=entrada/saida. */
 const KNOWN_PRICES: Record<string, [number, number]> = { "claude-opus-5-5": [4, 20] };
 
-interface CaseItem { nome: string; qtd?: number; a?: number; l?: number; p?: number; empilha?: boolean }
+interface CaseItem { nome: string; qtd?: number; a?: number; l?: number; p?: number; empilha?: boolean; emPe?: boolean }
 interface CaseFile { descricao?: string; boxCerto?: string; itens: CaseItem[] }
 interface Run {
   provider: string; model: string; durationMs: number; error?: string;
@@ -94,6 +94,7 @@ function referenceItems(file: CaseFile, caseName: string): { items: DetectedItem
     return {
       category: entry.nome.trim(), quantity: entry.qtd ?? 1, confidence: 1, evidence: "lista de referência",
       stackable: entry.empilha ?? typical?.stackable ?? false,
+      upright: !(entry.empilha ?? typical?.stackable ?? false) && (entry.emPe ?? typical?.upright ?? false),
       dimensionsM: measured
         ? { height: entry.a!, length: entry.l!, width: entry.p! }
         : { height: typical!.height, length: typical!.length, width: typical!.width },
@@ -221,7 +222,7 @@ function report(results: CaseResult[], boxes: StorageBox[], catalog: string): st
       lines.push("", "<details><summary>Lista do " + run.provider + " (" + run.items!.length + " linhas)</summary>", "",
         ...run.items!.map((item) => "- " + cell(item.category) + ": " + item.quantity + " × " +
           [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map((n) => formatNumber(n)).join(" × ") + " m" +
-          (item.stackable ? ", empilha" : "") + " · confiança " + formatNumber(item.confidence) + " · " + cell(item.evidence)),
+          (item.stackable ? ", empilha" : item.upright ? ", em pé" : "") + " · confiança " + formatNumber(item.confidence) + " · " + cell(item.evidence)),
         ...(run.warnings?.length ? ["", "Avisos: " + run.warnings.map(cell).join(" / ")] : []), "", "</details>");
     }
     lines.push("");

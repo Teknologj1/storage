@@ -4,6 +4,8 @@ export interface DetectedItem {
   category: string; quantity: number;
   dimensionsM: { length: number; width: number; height: number };
   confidence: number; stackable: boolean; evidence: string;
+  /** May be stored standing on its end or side to use less floor (sofas, mattresses, beds, tables, bicycles). */
+  upright?: boolean;
 }
 export interface VisionAnalysis {
   provider: string; model: string; promptVersion: string;

@@ -11,7 +11,7 @@ const photos = [
 const readImage = async (_tenantId: string, assetId: string) => ({ mimeType: "image/jpeg", bytes: new TextEncoder().encode("jpeg-" + assetId) });
 const inventory = {
   items: [
-    { category: "sofá de 3 lugares", quantity: 1, dimensionsM: { length: 2.1, width: 0.9, height: 0.9 }, confidence: 0.85, stackable: false, evidence: "Sofá ao lado da porta." },
+    { category: "sofá de 3 lugares", quantity: 1, dimensionsM: { length: 2.1, width: 0.9, height: 0.9 }, confidence: 0.85, stackable: false, upright: true, evidence: "Sofá ao lado da porta." },
     { category: "caixa média", quantity: 6, dimensionsM: { length: 0.5, width: 0.4, height: 0.4 }, confidence: 0.7, stackable: true, evidence: "Caixas fechadas no canto." },
   ],
   warnings: ["Fotografe também o quarto."],
@@ -46,6 +46,11 @@ test("parseInventory accepts a valid answer and rejects broken items", () => {
   assert.throws(() => parseInventory({ items: "x", warnings: [] }), /vision_provider_invalid_schema/);
   assert.throws(() => parseInventory({ items: [{ ...inventory.items[0], quantity: 0 }], warnings: [] }), /vision_provider_invalid_item/);
   assert.throws(() => parseInventory({ items: [{ ...inventory.items[0], dimensionsM: { length: 30, width: 1, height: 1 } }], warnings: [] }), /vision_provider_invalid_item/);
+  // upright: kept for the sofa, false when missing, and never together with stackable.
+  assert.deepEqual(parsed.items.map((item) => item.upright), [true, false]);
+  const { upright: _omitted, ...withoutUpright } = inventory.items[0]!;
+  assert.equal(parseInventory({ items: [withoutUpright], warnings: [] }).items[0]!.upright, false);
+  assert.equal(parseInventory({ items: [{ ...inventory.items[1], upright: true }], warnings: [] }).items[0]!.upright, false);
 });
 
 test("Claude provider sends the photos with structured output and fallback, and returns the inventory", async () => {

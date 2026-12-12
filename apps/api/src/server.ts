@@ -16,7 +16,7 @@ import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappL
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.6.0";
+export const API_VERSION = "0.7.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -633,8 +633,17 @@ function validReviewItems(items: unknown): items is DetectedItem[] {
     !!item && typeof item.category === "string" && item.category.length > 0 && item.category.length <= 80 &&
     Number.isInteger(item.quantity) && (item.quantity ?? -1) >= 0 && (item.quantity ?? 0) <= 1000 &&
     [item.dimensionsM?.length, item.dimensionsM?.width, item.dimensionsM?.height].every((n) => typeof n === "number" && Number.isFinite(n) && n > 0 && n <= 20) &&
-    typeof item.confidence === "number" && Number.isFinite(item.confidence) && typeof item.stackable === "boolean");
+    typeof item.confidence === "number" && Number.isFinite(item.confidence) && typeof item.stackable === "boolean" &&
+    (item.upright === undefined || typeof item.upright === "boolean"));
 }
+
+/** Only the fields of a reviewed item are stored; "Empilha" wins over "Em pé", as on the review screen. */
+const reviewItem = (item: DetectedItem): DetectedItem => ({
+  category: item.category, quantity: item.quantity,
+  dimensionsM: { length: item.dimensionsM.length, width: item.dimensionsM.width, height: item.dimensionsM.height },
+  confidence: item.confidence, stackable: item.stackable, upright: !item.stackable && item.upright === true,
+  evidence: typeof item.evidence === "string" ? item.evidence.slice(0, 300) : "",
+});
 
 function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Resolver): void {
   app.post(`${prefix}/uploads`, async (request, reply) => {
@@ -743,10 +752,11 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
 
   app.put<{ Params: { id: string }; Body: { items?: DetectedItem[] } }>(`${prefix}/estimates/:id/review`, async (request, reply) => {
     const principal = await resolve(request, reply);
-    const items = request.body?.items;
+    const body = request.body?.items;
     const { store } = await getServices();
     const record = await findEstimate(store, principal, request.params.id);
-    if (!validReviewItems(items)) return reply.code(400).send({ error: "invalid_review_items", message: "Revise os itens: quantidades devem ser números inteiros e as medidas, maiores que zero." });
+    if (!validReviewItems(body)) return reply.code(400).send({ error: "invalid_review_items", message: "Revise os itens: quantidades devem ser números inteiros e as medidas, maiores que zero." });
+    const items = body.map(reviewItem);
     const analysis = { ...record.analysis, items };
     const boxes = await store.getBoxes(record.tenantId);
     const calculated = recommendBox(request.params.id, analysis, boxes);

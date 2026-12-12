@@ -1,5 +1,5 @@
 // Portuguese (pt-BR) labels for values that the API stores as stable codes.
-import type { Confidence, EstimateResult } from "./model.js";
+import type { Confidence, DetectedItem, EstimateResult } from "./model.js";
 
 const STATUS_LABELS: Record<EstimateResult["status"], string> = {
   recommended: "Recomendado",
@@ -34,6 +34,29 @@ export function categoryLabel(category: string): string {
   if (known) return known;
   const text = category.replace(/_/g, " ").trim();
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** How an item is stored in the box, as the review table and the item lists show it. */
+export type StorageMode = "normal" | "upright" | "stack";
+export const STORAGE_MODES: ReadonlyArray<{ value: StorageMode; label: string }> = [
+  { value: "normal", label: "Normal" }, { value: "upright", label: "Em pé" }, { value: "stack", label: "Empilha" },
+];
+export function storageMode(item: Pick<DetectedItem, "stackable" | "upright">): StorageMode {
+  return item.stackable ? "stack" : item.upright ? "upright" : "normal";
+}
+export function storageLabel(item: Pick<DetectedItem, "stackable" | "upright">): string {
+  const mode = storageMode(item);
+  return STORAGE_MODES.find((option) => option.value === mode)!.label;
+}
+/** The flags of a storage mode: "Empilha" piles the item up, "Em pé" lets it stand on its end or side. */
+export function storageFlags(mode: StorageMode): { stackable: boolean; upright: boolean } {
+  return { stackable: mode === "stack", upright: mode === "upright" };
+}
+
+/** Item name inside a sentence: "sofá de 3 lugares", but "TV de 50 polegadas" keeps its capitals. */
+export function itemNameInText(category: string): string {
+  const label = categoryLabel(category);
+  return /^.[A-ZÀ-Ý]/.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1);
 }
 
 /** Number in Brazilian format, e.g. 4,56. */

@@ -33,7 +33,7 @@ A análise das fotos usa um destes provedores, escolhido em `VISION_PROVIDER`:
 | `openai` | `OPENAI_API_KEY`; opcional `OPENAI_VISION_MODEL` | `gpt-5.4-mini` |
 | `anthropic` | `ANTHROPIC_API_KEY`; opcional `ANTHROPIC_VISION_MODEL` | `claude-opus-5-5` |
 
-Os dois provedores recebem o mesmo pedido (`storage-inventory-3-pt-br`, em `packages/vision-provider/src/prompt.ts`) e devolvem a mesma lista. Para escolher qual usar, rode a comparação com fotos reais descrita em [avaliacao-visao.md](avaliacao-visao.md).
+Os dois provedores recebem o mesmo pedido (`storage-inventory-4-pt-br`, em `packages/vision-provider/src/prompt.ts`) e devolvem a mesma lista. Para escolher qual usar, rode a comparação com fotos reais descrita em [avaliacao-visao.md](avaliacao-visao.md).
 
 Antes de ligar a IA em produção:
 

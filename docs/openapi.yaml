@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -622,7 +622,8 @@ components:
             width: { type: number, exclusiveMinimum: 0 }
             height: { type: number, exclusiveMinimum: 0 }
         confidence: { type: number, minimum: 0, maximum: 1 }
-        stackable: { type: boolean }
+        stackable: { type: boolean, description: "Empilha: conta pelo volume, empilhado até a altura do box." }
+        upright: { type: boolean, description: "Em pé: pode ser guardado apoiado na lateral (sofá, colchão, cama, mesa, bicicleta). Ignorado quando stackable é true." }
         evidence: { type: string }
     EstimateResult:
       type: object

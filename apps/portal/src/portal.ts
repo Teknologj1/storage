@@ -1,4 +1,4 @@
-import { boxFloorAreaM2, boxVolumeM3, categoryLabel, formatNumber, itemVolumeM3, statusLabel } from "@espaco/estimation";
+import { boxFloorAreaM2, boxVolumeM3, categoryLabel, formatNumber, itemVolumeM3, statusLabel, storageLabel } from "@espaco/estimation";
 const API = "/api";
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
@@ -55,9 +55,19 @@ function renderBoxes(): void {
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
     ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
     (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
-    (b.available ? "Pausar" : "Ativar") + '</button></td></tr>').join("");
+    (b.available ? "Pausar" : "Ativar") + '</button> <button class="btn light remove" data-id="' + esc(b.id) + '">Remover</button></td></tr>').join("");
   document.querySelectorAll<HTMLButtonElement>(".toggle").forEach((button) => button.addEventListener("click", async () => {
     boxes = boxes.map((b) => b.id === button.dataset.id ? { ...b, available: !b.available } : b);
+    await saveBoxes();
+  }));
+  // Removing replaces the example boxes with the real catalog; to change a size, remove it and add it again.
+  // Estimates already made keep the box they recommended.
+  document.querySelectorAll<HTMLButtonElement>(".remove").forEach((button) => button.addEventListener("click", async () => {
+    const box = boxes.find((b) => b.id === button.dataset.id);
+    if (!box) return;
+    if (boxes.length === 1) { alert("O catálogo precisa de pelo menos um box. Cadastre outro antes de remover este."); return; }
+    if (!confirm("Remover o box \"" + box.label + "\" do catálogo? As estimativas já feitas não mudam.")) return;
+    boxes = boxes.filter((b) => b.id !== box.id);
     await saveBoxes();
   }));
 }
@@ -476,7 +486,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     ? '<div class="photos">' + data.photoIds.map((assetId, i) => '<a href="' + esc(photoUrl(assetId)) + '" target="_blank" rel="noopener" title="Abrir foto ' + (i + 1) + '"><img src="' + esc(photoUrl(assetId)) + '" alt="Foto ' + (i + 1) + ' enviada pelo cliente" loading="lazy"></a>').join("") + '</div><p class="muted">Guardadas por 30 dias a partir do pedido.</p>'
     : '<p class="muted">' + (data.photoCount ? "As fotos já foram excluídas pelo prazo de guarda." : "Nenhuma foto registrada para esta estimativa.") + '</p>';
   const items = (estimate?.items ?? []).map((item: any) => '<tr><td>' + esc(categoryLabel(item.category)) + '</td><td>' + item.quantity + '</td><td>' +
-    [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + (item.stackable ? "Sim" : "Não") + '</td><td>' +
+    [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + storageLabel(item) + '</td><td>' +
     formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
   const box = estimate?.recommendation?.box;
   $("#quoteDetail").innerHTML =
@@ -487,11 +497,13 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv"><dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
     '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
     formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd></dl>' +
+    // Notes the customer saw with the result, such as how to store the items to fit this box.
+    (estimate?.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") +
     '<form class="qform" id="quoteForm"><label class="muted" for="qStatus">Situação</label><select id="qStatus">' +
     Object.entries(QUOTE_STATUS).map(([value, label]) => '<option value="' + value + '"' + (value === quote.status ? " selected" : "") + '>' + label + '</option>').join("") +
     '</select><label class="muted" for="qNotes">Observações da equipe</label><textarea id="qNotes" maxlength="2000" placeholder="Preço passado, data combinada, motivo da perda..."></textarea>' +
     '<div><button class="btn" type="submit">Salvar</button></div><p class="formmsg" id="quoteMsg" role="status" hidden></p></form></div>' +
-    '<div><h3>Fotos</h3>' + photos + '<h3 style="margin-top:18px">Itens confirmados pelo cliente</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Empilha</th><th>Volume</th></tr></thead><tbody>' +
+    '<div><h3>Fotos</h3>' + photos + '<h3 style="margin-top:18px">Itens confirmados pelo cliente</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Guardar</th><th>Volume</th></tr></thead><tbody>' +
     (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
   ($("#qNotes") as HTMLTextAreaElement).value = quote.notes ?? "";
   $("#closeQuote").addEventListener("click", () => { $("#quoteDetail").hidden = true; $("#quoteDetail").replaceChildren(); });

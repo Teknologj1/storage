@@ -18,12 +18,81 @@ test("picks the smallest available box whose floor area fits", () => {
   assert.equal(result.status, "recommended");
   assert.equal(result.recommendation?.box.id, "p");
   assert.ok(Math.abs(result.totalVolumeM3 - 0.768) < 1e-9);
-  assert.ok(Math.abs(result.estimatedFloorAreaM2 - 1.92 / 0.68) < 1e-9);
+  // Stackable boxes are piled up to the box height (2.5 m in P): 0.768 m³ / 2.5 m.
+  assert.ok(Math.abs(result.estimatedFloorAreaM2 - 0.768 / 2.5 / 0.68) < 1e-9);
 });
 
 test("skips boxes whose door is too small for an item", () => {
-  const result = recommendBox("e2", analysis([item({ dimensionsM: { length: 2.1, width: 1.3, height: 0.9 } })]), boxes);
+  // 1.3 × 1.3 m across: the floor of P would hold it, but only the 1.5 m door of G lets it in.
+  const result = recommendBox("e2", analysis([item({ stackable: false, dimensionsM: { length: 1.3, width: 1.3, height: 2.1 } })]), boxes);
   assert.equal(result.recommendation?.box.id, "g");
+});
+
+test("an item goes through the door by its two smallest sides", async () => {
+  const { passesDoor } = await import("../src/index.js");
+  const p = boxes[1]!;
+  // A wardrobe 2.1 m tall goes in lying down through a 0.9 × 2.0 m door: its other sides are 0.8 and 0.5 m.
+  assert.equal(passesDoor(item({ dimensionsM: { length: 0.8, width: 0.5, height: 2.1 } }), p), true);
+  // A 1.0 × 1.0 m cabinet does not go through, whichever way it is carried.
+  assert.equal(passesDoor(item({ dimensionsM: { length: 1.0, width: 1.0, height: 1.0 } }), p), false);
+  // A sofa 1.0 m deep goes tilted through a 0.9 m door when it may stand up; a rigid item does not.
+  const sofa = { dimensionsM: { length: 1.9, width: 1.0, height: 1.0 } };
+  assert.equal(passesDoor(item({ ...sofa, upright: true }), p), true);
+  assert.equal(passesDoor(item({ ...sofa, upright: false }), p), false);
+});
+
+const retractableSofa = (upright: boolean) => item({
+  category: "Sofá retrátil de 2 lugares", stackable: false, upright, dimensionsM: { length: 1.9, width: 1.0, height: 1.0 },
+});
+
+test("a sofa stored standing up takes the smallest box", () => {
+  const standing = recommendBox("e5", analysis([retractableSofa(true)]), boxes);
+  assert.equal(standing.recommendation?.box.id, "p");
+  assert.ok(Math.abs(standing.estimatedFloorAreaM2 - 1.0 / 0.68) < 1e-9); // on its arm: 1.0 × 1.0 m of floor
+  const lying = recommendBox("e6", analysis([retractableSofa(false)]), boxes);
+  assert.equal(lying.recommendation?.box.id, "m");
+  assert.ok(Math.abs(lying.estimatedFloorAreaM2 - 1.9 / 0.68) < 1e-9);
+  // P holds it lying too, once it is inside, so no advice on how to store it.
+  assert.ok(!standing.warnings.some((w) => w.includes("em pé")));
+});
+
+test("says to store standing up when that is what makes it fit", () => {
+  const small: StorageBox = { id: "pp", label: "Box PP", usableLengthM: 1.5, usableWidthM: 1.2, usableHeightM: 2.5, doorWidthM: 1, doorHeightM: 2, available: true };
+  const result = recommendBox("e7", analysis([retractableSofa(true)]), [small, ...boxes]);
+  assert.equal(result.recommendation?.box.id, "pp");
+  assert.ok(result.warnings.includes("Para caber no Box PP, guarde em pé (apoiado na lateral): sofá retrátil de 2 lugares."));
+});
+
+test("names only the items that need to stand up, those that free the most floor first", () => {
+  const items = [
+    item({ category: "Sofá de 3 lugares", stackable: false, upright: true, dimensionsM: { length: 2.1, width: 0.9, height: 0.9 } }),
+    retractableSofa(true),
+    item({ category: "Bicicleta", stackable: false, upright: true, dimensionsM: { length: 1.8, width: 0.6, height: 1.1 } }),
+  ];
+  // Lying down they need (1.89 + 1.9 + 1.08) / 0.68 = 7.2 m² of the 6 m² of M. Standing the 3-seat sofa frees
+  // the most floor (2.1 × 0.9 down to 0.9 × 0.9) and is enough: (0.81 + 1.9 + 1.08) / 0.68 = 5.6 m².
+  const result = recommendBox("e11", analysis(items), boxes.filter((box) => box.id === "m"));
+  assert.equal(result.recommendation?.box.id, "m");
+  assert.ok(result.warnings.includes("Para caber no M, guarde em pé (apoiado na lateral): sofá de 3 lugares."), result.warnings.join(" / "));
+  // In a smaller box both sofas must stand.
+  const smaller: StorageBox = { ...boxes[2]!, id: "m5", label: "M5", usableLengthM: 2.5, usableWidthM: 2 };
+  assert.ok(recommendBox("e12", analysis(items), [smaller]).warnings.includes("Para caber no M5, guarde em pé (apoiado na lateral): sofá de 3 lugares, sofá retrátil de 2 lugares."));
+});
+
+test("an item must fit the floor sides, not only the area", () => {
+  // 2.6 m long: P has 3 m² but only 2 m of length; M is 3 m long.
+  const long = item({ stackable: false, dimensionsM: { length: 2.6, width: 0.4, height: 0.4 } });
+  assert.equal(recommendBox("e8", analysis([long]), boxes).recommendation?.box.id, "m");
+  // Too long for any floor and too tall to stand in any box.
+  const tooLong = item({ stackable: false, upright: true, dimensionsM: { length: 3.2, width: 0.5, height: 0.5 } });
+  assert.equal(recommendBox("e9", analysis([tooLong]), boxes).status, "no_fit");
+});
+
+test("stackable items are piled up to the box height", () => {
+  // 30 boxes of 0.5 m: 7.5 m² side by side, but 3.75 m³ / 2.5 m = 1.5 m² piled up.
+  const result = recommendBox("e10", analysis([item({ quantity: 30, dimensionsM: { length: 0.5, width: 0.5, height: 0.5 } })]), boxes);
+  assert.equal(result.recommendation?.box.id, "p");
+  assert.ok(Math.abs(result.estimatedFloorAreaM2 - 1.5 / 0.68) < 1e-9);
 });
 
 test("low confidence keeps the result in review; nothing fitting returns no_fit", () => {
@@ -42,5 +111,6 @@ test("area and volume of items and boxes", async () => {
   assert.ok(Math.abs(itemVolumeM3(item) - 0.4) < 1e-9);
   const space = estimateSpace([item]);
   assert.ok(Math.abs(space.totalVolumeM3 - 0.4) < 1e-9);
-  assert.ok(Math.abs(space.estimatedFloorAreaM2 - 1 / 0.68) < 1e-9);
+  // Piled up: 0.4 m³ / 2.5 m = 0.16 m², but never less than the floor of one box (0.25 m²).
+  assert.ok(Math.abs(space.estimatedFloorAreaM2 - 0.25 / 0.68) < 1e-9);
 });

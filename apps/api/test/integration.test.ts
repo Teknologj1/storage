@@ -173,8 +173,18 @@ test("customer page: a session per visitor, limited to its own estimates", { ski
   const { estimate: created, photos } = await estimate("/api/public/v1", customer);
   assert.equal(created.statusCode, 201, created.body);
   const id = created.json().estimateId;
-  const reviewed = await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: created.json().items } });
+  // "Em pé" must be true or false; only the item fields are kept, and "Empilha" wins over "Em pé".
+  const items = created.json().items as Array<Record<string, unknown>>;
+  assert.equal(items.find((item) => item.category === "sofa_3_seats")?.upright, true);
+  const badUpright = await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: [{ ...items[0], upright: "sim" }] } });
+  assert.equal(badUpright.json().error, "invalid_review_items");
+  const sent = items.map((item, i) => i === 1 ? { ...item, upright: true, extra: "x".repeat(50) } : item);
+  const reviewed = await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: sent } });
   assert.equal(reviewed.statusCode, 200, reviewed.body);
+  const stored = reviewed.json().items as Array<Record<string, unknown>>;
+  assert.equal(stored[1]!.extra, undefined);
+  assert.equal(stored[1]!.upright, items[1]!.stackable !== true);
+  assert.equal(reviewed.json().algorithmVersion, "space-fit-0.2.0");
   assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${id}`, headers: { cookie: customer } })).statusCode, 200);
 
   // Another visitor cannot read it or reuse its photos; the customer cookie opens no operator route.
