@@ -1,7 +1,7 @@
 import { TYPICAL_ITEMS, type Confidence, type DetectedItem } from "@espaco/estimation";
 
 /** Shared by every real provider so OpenAI and Claude are compared on the same instructions. */
-export const PROMPT_VERSION = "storage-inventory-3-pt-br";
+export const PROMPT_VERSION = "storage-inventory-4-pt-br";
 
 /** Strict JSON schema of the answer (OpenAI json_schema and Claude output_config.format). */
 export const INVENTORY_SCHEMA = {
@@ -10,7 +10,7 @@ export const INVENTORY_SCHEMA = {
     items: {
       type: "array", items: {
         type: "object", additionalProperties: false,
-        required: ["category", "quantity", "dimensionsM", "confidence", "stackable", "evidence"],
+        required: ["category", "quantity", "dimensionsM", "confidence", "stackable", "upright", "evidence"],
         properties: {
           category: { type: "string" },
           quantity: { type: "integer" },
@@ -20,6 +20,7 @@ export const INVENTORY_SCHEMA = {
           },
           confidence: { type: "number" },
           stackable: { type: "boolean" },
+          upright: { type: "boolean" },
           evidence: { type: "string" },
         },
       },
@@ -43,11 +44,14 @@ export const INVENTORY_INSTRUCTIONS = [
   "2. The same item often appears in several photos. Merge repeated views and never count one item twice.",
   "3. Return one row per kind of item with its quantity (e.g. 4 identical chairs = one row with quantity 4).",
   "4. dimensionsM is the bounding box of ONE unit in meters: height = vertical size, length = longest horizontal side, width = the other horizontal side (depth).",
+  "   Measure furniture as it will be stored: retractable, reclining and extendable sofas, armchairs and tables CLOSED (seat pushed in, footrest down, leaves removed), even when the photo shows them open; say so in evidence.",
   "5. Use scale cues to size items: a standard door is about 2.10 m high and 0.80 m wide, a power outlet is about 0.30 m above the floor, a light switch about 1.10 m, a stair step about 0.17 m, floor tiles are often 0.60 m.",
   "6. When the photo gives no better scale, start from these typical sizes (height × length × width, meters): " + TYPICAL_SIZES.join("; ") + ".",
   "7. Loose small belongings that will be packed (clothes, books, kitchenware, toys, shoes) are not listed one by one: convert them into an estimated number of medium moving boxes, category \"caixa média (itens soltos)\", and say what they contain in evidence.",
   "8. Wardrobes, beds and large shelves are usually disassembled for storage: keep the assembled size, but add a warning that disassembling them saves space.",
-  "9. stackable = true only for rigid items that can carry weight on top (closed boxes, sturdy chests, stacked chairs). Fragile items, appliances, mattresses, sofas, TVs, glass and bicycles are stackable = false.",
+  "9. stackable = true only for rigid items that can carry weight on top or be piled up (closed boxes, sturdy chests, suitcases, stacking chairs). Fragile items, appliances, TVs and glass are stackable = false.",
+  "   upright = true for items that are usually stored standing on their end or side to save floor: sofas (also retractable and corner sofas), mattresses, bed bases and headboards, dining tables (on their side or with the legs removed), bicycles, rolled rugs, mirrors, paintings, doors and panels.",
+  "   upright = false for appliances (they travel and stay in their normal position), wardrobes, shelves, glass cabinets, plants, aquariums, pianos and items that are already taller than they are long. When stackable is true, upright is false.",
   "10. confidence (0 to 1) per row: high when the item is clearly visible and its size is anchored by a reference, lower when it is partly hidden, far away, or sized only from typical values.",
   "11. Do not invent items that are not visible. If something seems to continue outside the photos, add a warning asking for another photo.",
   "12. Add warnings when the photos are dark, blurred, show only part of the room, or have no scale reference.",
@@ -76,6 +80,7 @@ export function parseInventory(raw: unknown): { items: DetectedItem[]; warnings:
       category: item.category.trim(), quantity: item.quantity,
       dimensionsM: { length: dims.length, width: dims.width, height: dims.height },
       confidence: item.confidence, stackable: item.stackable,
+      upright: !item.stackable && item.upright === true,
       evidence: typeof item.evidence === "string" ? item.evidence.slice(0, 300) : "",
     };
   });

@@ -38,9 +38,9 @@ Já existem:
 - API REST Fastify para upload de imagens, catálogo, estimativas, revisão e auditoria.
 - Persistência PostgreSQL e adaptação para Supabase Storage privado.
 - Vídeos de até 60 segundos processados no navegador, com amostragem de até oito quadros JPEG. O backend recebe os quadros como imagens; não armazena o vídeo original.
-- Análise por IA com dois adaptadores, OpenAI e Anthropic (Claude), que usam o mesmo pedido (`storage-inventory-3-pt-br`) com tamanhos típicos de móveis e âncoras de escala. O modo `demo` continua como padrão para testes.
+- Análise por IA com dois adaptadores, OpenAI e Anthropic (Claude), que usam o mesmo pedido (`storage-inventory-4-pt-br`) com tamanhos típicos de móveis e âncoras de escala. O modo `demo` continua como padrão para testes.
 - Script de comparação dos provedores com casos reais (`pnpm avaliar-visao`): box certo, erro de volume e área, itens faltando ou sobrando, tempo e custo.
-- Cálculo determinístico de volume e área com versão do algoritmo.
+- Cálculo determinístico do menor box (`space-fit-0.2.0`): empilha até a altura do box, guarda em pé sofás, colchões, camas e mesas, confere piso e porta. Na conferência, o cliente escolhe para cada item **Guardar**: Normal, Em pé ou Empilha.
 - Revisão humana antes de apresentar a recomendação final, com inclusão e remoção de itens, sugestão de medidas típicas e preenchimento à mão quando a IA falha.
 - Registro de hashes e eventos de auditoria, sem incluir o conteúdo das fotos no payload de auditoria.
 - Configuração Vercel Services para o portal e a API no mesmo projeto e domínio.
@@ -185,7 +185,8 @@ Situação em 9 de dezembro de 2026:
 - [x] Script de comparação (`pnpm avaliar-visao`, passo a passo em [avaliacao-visao.md](avaliacao-visao.md)).
 - [ ] Juntar de 5 a 10 casos reais (fotos e lista medida) e rodar a comparação com as chaves dos dois provedores.
 - [ ] Escolher o provedor e o modelo padrão pela qualidade e pelo custo medidos.
-- [ ] Decidir, com os mesmos casos, se o empilhamento passa a reduzir a área de piso (hoje o cálculo é conservador).
+- [x] Empilhamento e itens em pé reduzem a área de piso (cálculo `space-fit-0.2.0` e pedido v4, 12 de dezembro de 2026). Móveis retráteis e reclináveis são medidos fechados.
+- [ ] Calibrar com os mesmos casos a folga de piso (0,68) e a passagem inclinada pela porta (80% do lado menor).
 
 ### Fase 2b — medição 3D (só se o gatilho for atingido)
 

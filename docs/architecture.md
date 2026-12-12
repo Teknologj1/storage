@@ -4,8 +4,13 @@
 
 - Portal: painel do operador (cotações, catálogo, histórico, equipe, operação), fluxo do cliente e política de privacidade.
 - API: uploads, coordenação, persistência própria, pedidos de cotação e REST versionada.
-- Vision Provider: contrato substituível; demo, OpenAI e Anthropic (Claude) são adaptadores. OpenAI e Claude usam o mesmo pedido e o mesmo esquema JSON (`prompt.ts`, versão `storage-inventory-3-pt-br`), com tamanhos típicos e âncoras de escala (porta, tomada, degrau).
-- Estimation: cálculo determinístico, seleção de box e tabela de tamanhos típicos, sem dependência de IA.
+- Vision Provider: contrato substituível; demo, OpenAI e Anthropic (Claude) são adaptadores. OpenAI e Claude usam o mesmo pedido e o mesmo esquema JSON (`prompt.ts`, versão `storage-inventory-4-pt-br`), com tamanhos típicos e âncoras de escala (porta, tomada, degrau). O pedido marca o que pode ficar em pé e manda medir móveis retráteis fechados.
+- Estimation: cálculo determinístico, seleção de box e tabela de tamanhos típicos, sem dependência de IA. O cálculo `space-fit-0.2.0` escolhe o menor box em que tudo cabe:
+  - o que **empilha** (caixas, malas, cadeiras empilháveis) conta pelo volume, empilhado até a altura do box;
+  - o que fica **em pé** (sofás, colchões, camas, mesas, bicicletas) usa a posição com menos piso que caiba na altura do box;
+  - cada item precisa caber no piso do box (lados, não só a área) e passar pela porta pelos dois lados menores; o que fica em pé passa inclinado (80% do lado menor);
+  - sobre a soma, 32% de folga para circulação (`FLOOR_PACKING_FACTOR` = 0,68);
+  - quando só cabe com algum item em pé, o resultado diz quais, começando pelos que mais liberam piso.
 - Audit: eventos persistentes em PostgreSQL.
 - ImageStorage: interface substituível; Supabase Storage privado na Vercel e diretório local no desenvolvimento.
 

@@ -1,6 +1,6 @@
 # Avaliação da IA de visão (OpenAI × Claude)
 
-Serve para escolher o provedor e o modelo padrão com fotos reais, antes de ligar a IA em produção. O script envia as mesmas fotos, com o mesmo pedido (`storage-inventory-3-pt-br`), a cada provedor. Depois compara o resultado com uma lista feita à mão.
+Serve para escolher o provedor e o modelo padrão com fotos reais, antes de ligar a IA em produção. O script envia as mesmas fotos, com o mesmo pedido (`storage-inventory-4-pt-br`), a cada provedor. Depois compara o resultado com uma lista feita à mão.
 
 ## 1. Monte os casos
 
@@ -34,7 +34,7 @@ eval/
   "boxCerto": "box-m",
   "itens": [
     { "nome": "Geladeira duplex" },
-    { "nome": "Sofá de 3 lugares", "qtd": 1, "a": 0.85, "l": 2.2, "p": 0.95 },
+    { "nome": "Sofá de 3 lugares", "qtd": 1, "a": 0.85, "l": 2.2, "p": 0.95, "emPe": true },
     { "nome": "Caixa de mudança média", "qtd": 15, "empilha": true },
     { "nome": "Mesa de vidro", "qtd": 1, "a": 0.75, "l": 1.4, "p": 0.9 }
   ]
@@ -43,7 +43,8 @@ eval/
 
 - `a`, `l` e `p` são altura, largura (o lado maior no chão) e profundidade, em metros, de **uma** unidade.
 - Pode deixar as medidas de fora quando o nome está na lista de tamanhos típicos (`packages/estimation/src/typical-items.ts`, a mesma que o site sugere ao adicionar um item). Nesse caso vale o tamanho típico, e o relatório avisa.
-- `qtd` vale 1 quando não é informado. `empilha` segue o tamanho típico; sem ele, vale "não".
+- Meça móveis retráteis, reclináveis e extensíveis **fechados**, como vão ser guardados.
+- `qtd` vale 1 quando não é informado. `empilha` (caixas, malas, cadeiras empilháveis) e `emPe` (sofá, colchão, cama, mesa apoiados na lateral) seguem o tamanho típico; sem ele, valem "não". Quando os dois vêm marcados, vale `empilha`.
 - `boxCerto` (opcional) é o id do box que o cliente de fato precisou ou alugou. Sem ele, o relatório usa o box que a lista de referência indica.
 
 **boxes.json** (opcional): o catálogo real, no mesmo formato da API (`GET /api/v1/boxes`). Sem ele, o script usa o catálogo de demonstração (Box P, M e G).
@@ -72,5 +73,5 @@ O resultado vai para `eval/relatorio-<data>.md`, com os dados brutos em `eval/re
 
 **Decisões que saem daqui**
 - O provedor e o modelo padrão (`VISION_PROVIDER`, `OPENAI_VISION_MODEL` ou `ANTHROPIC_VISION_MODEL` na Vercel).
-- Se o empilhamento passa a reduzir a área. Hoje ele é conservador: a área considera tudo no chão.
+- Se a folga de 32% do piso (`FLOOR_PACKING_FACTOR` = 0,68) e a regra de passar inclinado pela porta (`TILTED_DOOR_ALLOWANCE` = 0,8) estão certas. Desde o cálculo `space-fit-0.2.0`, o que empilha conta pelo volume até a altura do box e o que fica em pé usa o lado com menos piso.
 - Se o gatilho da Fase 2b foi atingido: o box erra em mais de ~20% dos casos **por causa das medidas** dos itens, e não por itens faltando. Ver `docs/plano-de-desenvolvimento-boxly.md`.

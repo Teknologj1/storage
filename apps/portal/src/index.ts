@@ -1,4 +1,4 @@
-import { TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, confidenceLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel } from "@espaco/estimation";
+import { STORAGE_MODES, TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, confidenceLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel, storageFlags, storageLabel, storageMode, type StorageMode } from "@espaco/estimation";
 async function videoToFrames(file: File): Promise<Blob[]> {
  const url=URL.createObjectURL(file);const video=document.createElement("video");video.muted=true;video.playsInline=true;try{await new Promise<void>((resolve,reject)=>{video.onloadedmetadata=()=>resolve();video.onerror=()=>reject(new Error("Este formato de vídeo não pôde ser lido neste navegador."));video.src=url});if(!Number.isFinite(video.duration)||video.duration>60)throw new Error("Use vídeos de até 60 segundos.");const count=Math.min(8,Math.max(2,Math.ceil(video.duration/5)));const canvas=document.createElement("canvas");const scale=Math.min(1,1280/video.videoWidth);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);const frames:Blob[]=[];for(let i=0;i<count;i++){const time=video.duration*(i+1)/(count+1);await new Promise<void>((resolve,reject)=>{video.onseeked=()=>resolve();video.onerror=()=>reject(new Error("Falha ao percorrer o vídeo."));video.currentTime=time});const context=canvas.getContext("2d");if(!context)throw new Error("Não foi possível ler quadros do vídeo.");context.drawImage(video,0,0,canvas.width,canvas.height);frames.push(await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Falha ao gerar quadro.")),"image/jpeg",0.86)))}return frames}finally{URL.revokeObjectURL(url);video.removeAttribute("src");video.load()}}
 const UPLOAD_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -84,7 +84,7 @@ function spaceComparison(result: any): HTMLElement {
   return wrap;
 }
 
-/** Read-only list of the confirmed items: quantity, A × L × P, stackable and volume. */
+/** Read-only list of the confirmed items: quantity, A × L × P, how to store and volume. */
 function itemsSummary(items: any[]): HTMLElement {
   const details = document.createElement("details");
   details.className = "items";
@@ -92,13 +92,13 @@ function itemsSummary(items: any[]): HTMLElement {
   summary.textContent = "Itens considerados (" + items.length + ")";
   const table = document.createElement("table");
   table.className = "inventory";
-  table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P (m)</th><th>Empilha</th><th>Volume</th></tr></thead>';
+  table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P (m)</th><th>Guardar</th><th>Volume</th></tr></thead>';
   const body = document.createElement("tbody");
   for (const item of items) {
     const tr = document.createElement("tr");
     const cells = [categoryLabel(item.category), String(item.quantity),
       [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(m).join(" × "),
-      item.stackable ? "Sim" : "Não", formatNumber(itemVolumeM3(item)) + " m³"];
+      storageLabel(item), formatNumber(itemVolumeM3(item)) + " m³"];
     cells.forEach((text, i) => {
       const cell = document.createElement(i === 0 ? "th" : "td");
       cell.textContent = text;
@@ -121,7 +121,7 @@ const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "A
 interface ReviewRow {
   base: any; name: HTMLInputElement | null;
   quantity: HTMLInputElement; height: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement;
-  stackable: HTMLInputElement; volume: HTMLElement; row: HTMLTableRowElement;
+  storage: HTMLSelectElement; volume: HTMLElement; row: HTMLTableRowElement;
 }
 type Photo = { assetId: string; sha256: string; view: "front" | "side" };
 
@@ -160,7 +160,7 @@ class SpaceEstimatorElement extends HTMLElement {
       '.pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.consentline{display:block;margin:10px 0 14px}' +
       '.primary{border:0;border-radius:8px;padding:10px 13px;background:#185c46;color:white;font-weight:700;cursor:pointer}.notice{margin:12px 0;padding:10px;border-radius:8px;background:#fff6e9;color:#76542e;font-size:12px}' +
       '.resultbox{margin:12px 0;padding:15px;border-radius:12px;background:#edf5ee}.resultbox strong{font-size:20px}.line{padding:5px 0}' +
-      '.itemvol{font-size:12px;color:#185c46;font-weight:800;white-space:nowrap}.invwrap{overflow-x:auto;margin:10px -4px 4px;padding:0 4px}.inventory{width:100%;border-collapse:collapse;font-size:13px}.inventory th,.inventory td{padding:6px 4px;border-bottom:1px solid #e4eae5;text-align:center;vertical-align:middle}.inventory thead th{font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:#65736d;font-weight:800;white-space:nowrap;border-bottom:2px solid #dce5de}.inventory tbody th{text-align:left;font-weight:700;min-width:84px}.invwrap .inventory tbody th,.invwrap .inventory thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:6px 0 6px -6px #1232}.items .inventory td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}.items .inventory td:last-child{white-space:nowrap}@container (max-width:470px){.inventory .nameinput{min-width:0}.invwrap .inventory thead{display:none}.invwrap .inventory tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 58px;gap:4px 6px;align-items:end;padding:10px 0;border-bottom:1px solid #e4eae5}.invwrap .inventory tbody th{grid-column:1/4;grid-row:1;position:static;box-shadow:none;border:0;padding:0;min-width:0;font-size:14px}.invwrap .inventory td{border:0;padding:0;text-align:left}.invwrap .inventory td.vol{grid-column:4;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.del{grid-column:5;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.vol::before,.invwrap .inventory td.del::before{display:none}.invwrap .inventory td::before{content:attr(data-label);display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#65736d;font-weight:800;margin-bottom:2px}.invwrap .inventory td.check{text-align:center}.invwrap .inventory input[type=number]{width:100%}.items .inventory{font-size:12px}.items .inventory th,.items .inventory td{padding:6px 2px}.items .inventory thead th{white-space:normal;letter-spacing:.02em}.items .inventory tbody th{min-width:0}}.inventory input[type=number]{width:52px;padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;text-align:center;background:#fff}.inventory input[type=number]:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory .check input{width:18px;height:18px;accent-color:#185c46;cursor:pointer}.legend{margin:6px 0 0;font-size:12px}.totals{display:flex;flex-direction:column;gap:2px;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f1f6f2;border:1px solid #d5e2d9;border-left:4px solid #185c46;color:#18221f;font-size:13px}.totlabel{font-size:10px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:#65736d}.totvalues{display:flex;flex-wrap:wrap;gap:4px 16px}.totvalues b{font-size:16px}.primary.wide{display:block;width:100%;padding:13px 16px;font-size:15px;box-shadow:0 6px 16px rgba(24,92,70,.25)}.primary:hover{background:#0f4433}.primary:disabled{opacity:.6;cursor:wait}.items{margin-top:10px}.invscroll{overflow-x:auto}.items summary{cursor:pointer;font-weight:700;color:#185c46;padding:4px 0}' +
+      '.itemvol{font-size:12px;color:#185c46;font-weight:800;white-space:nowrap}.invwrap{overflow-x:auto;margin:10px -4px 4px;padding:0 4px}.inventory{width:100%;border-collapse:collapse;font-size:13px}.inventory th,.inventory td{padding:6px 4px;border-bottom:1px solid #e4eae5;text-align:center;vertical-align:middle}.inventory thead th{font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:#65736d;font-weight:800;white-space:nowrap;border-bottom:2px solid #dce5de}.inventory tbody th{text-align:left;font-weight:700;min-width:84px}.invwrap .inventory tbody th,.invwrap .inventory thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:6px 0 6px -6px #1232}.items .inventory td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}.items .inventory td:last-child{white-space:nowrap}@container (max-width:470px){.inventory .nameinput{min-width:0}.invwrap .inventory thead{display:none}.invwrap .inventory tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 84px;gap:4px 6px;align-items:end;padding:10px 0;border-bottom:1px solid #e4eae5}.invwrap .inventory tbody th{grid-column:1/4;grid-row:1;position:static;box-shadow:none;border:0;padding:0;min-width:0;font-size:14px}.invwrap .inventory td{border:0;padding:0;text-align:left}.invwrap .inventory td.vol{grid-column:4;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.del{grid-column:5;grid-row:1;text-align:right;align-self:center}.invwrap .inventory td.vol::before,.invwrap .inventory td.del::before{display:none}.invwrap .inventory td::before{content:attr(data-label);display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#65736d;font-weight:800;margin-bottom:2px}.invwrap .inventory input[type=number],.invwrap .inventory select{width:100%}.items .inventory{font-size:12px}.items .inventory th,.items .inventory td{padding:6px 2px}.items .inventory thead th{white-space:normal;letter-spacing:.02em}.items .inventory tbody th{min-width:0}}.inventory input[type=number]{width:52px;padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;text-align:center;background:#fff}.inventory input[type=number]:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.inventory select{padding:6px 4px;border:1px solid #c9d6cd;border-radius:7px;font:inherit;background:#fff;color:#18221f;cursor:pointer}.inventory select:focus{outline:2px solid #185c46;outline-offset:1px;border-color:#185c46}.legend{margin:6px 0 0;font-size:12px}.totals{display:flex;flex-direction:column;gap:2px;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f1f6f2;border:1px solid #d5e2d9;border-left:4px solid #185c46;color:#18221f;font-size:13px}.totlabel{font-size:10px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:#65736d}.totvalues{display:flex;flex-wrap:wrap;gap:4px 16px}.totvalues b{font-size:16px}.primary.wide{display:block;width:100%;padding:13px 16px;font-size:15px;box-shadow:0 6px 16px rgba(24,92,70,.25)}.primary:hover{background:#0f4433}.primary:disabled{opacity:.6;cursor:wait}.items{margin-top:10px}.invscroll{overflow-x:auto}.items summary{cursor:pointer;font-weight:700;color:#185c46;padding:4px 0}' +
       '.compare{width:100%;border-collapse:collapse;margin:10px 0 6px;font-size:13px;background:#fff;border-radius:10px;overflow:hidden}.compare th,.compare td{padding:8px 10px;text-align:right;border-bottom:1px solid #e4eae5}.compare th:first-child,.compare td:first-child{text-align:left}.compare td:not(:first-child),.compare th{white-space:nowrap}.compare td:first-child{width:100%}' +
       '.compare thead th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#65736d;background:#f6f8f5}.compare tr:last-child td{border-bottom:0}.compare small{display:block;color:#65736d;font-weight:400}' +
       '.meter{height:8px;border-radius:8px;background:#d5e2d9;overflow:hidden;margin:6px 0 2px}.meter i{display:block;height:100%;background:#185c46;border-radius:8px}' +
@@ -328,7 +328,7 @@ class SpaceEstimatorElement extends HTMLElement {
     heading.textContent = mode === "manual"
       ? "Monte a lista do que vai guardar, começando pelos itens maiores. Ao escolher um nome sugerido, preenchemos as medidas típicas."
       : found.length
-        ? "Confira a lista sugerida. Corrija quantidades e medidas, marque o que pode ser empilhado e inclua o que não apareceu nas fotos."
+        ? "Confira a lista sugerida. Corrija quantidades e medidas, diga como guardar cada item e inclua o que não apareceu nas fotos."
         : "Não identificamos itens para guardar nas fotos. Adicione os itens abaixo ou tente novas fotos, com mais luz e o cômodo inteiro.";
     result.append(heading);
     heading.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -340,7 +340,7 @@ class SpaceEstimatorElement extends HTMLElement {
     const editedItems = () => rows.map((row) => ({
       ...row.base,
       category: row.name ? row.name.value.trim().replace(/\s+/g, " ") : row.base.category,
-      quantity: Number(row.quantity.value) || 0, stackable: row.stackable.checked,
+      quantity: Number(row.quantity.value) || 0, ...storageFlags(row.storage.value as StorageMode),
       dimensionsM: { length: Number(row.length.value) || 0, width: Number(row.width.value) || 0, height: Number(row.height.value) || 0 },
     }));
     const refreshTotals = () => {
@@ -362,12 +362,12 @@ class SpaceEstimatorElement extends HTMLElement {
       }
       totals.append(label, values);
     };
-    // Inventory table: quantity, height × width × depth (A × L × P), stackable and volume of each line.
+    // Inventory table: quantity, height × width × depth (A × L × P), how to store and volume of each line.
     const wrap = document.createElement("div");
     wrap.className = "invwrap";
     const table = document.createElement("table");
     table.className = "inventory";
-    table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Pode ser empilhado">Empilha</th><th>Volume</th><th aria-label="Remover"></th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Em pé (apoiado na lateral) ou empilhado ocupa menos piso">Guardar</th><th>Volume</th><th aria-label="Remover"></th></tr></thead>';
     const body = document.createElement("tbody");
     const addRow = (item: any | null): ReviewRow => {
       const added = !item;
@@ -386,10 +386,11 @@ class SpaceEstimatorElement extends HTMLElement {
       const height = makeInput(base.dimensionsM.height, "Altura em metros", "0.01", "0.01");
       const length = makeInput(base.dimensionsM.length, "Largura em metros", "0.01", "0.01");
       const width = makeInput(base.dimensionsM.width, "Profundidade em metros", "0.01", "0.01");
-      const stackable = document.createElement("input");
-      stackable.type = "checkbox";
-      stackable.checked = base.stackable === true;
-      stackable.setAttribute("aria-label", "Pode empilhar " + label);
+      // Normal, Em pé (sofás, colchões, mesas apoiados na lateral) or Empilha (caixas): standing or piling up uses less floor.
+      const storage = document.createElement("select");
+      for (const option of STORAGE_MODES) storage.add(new Option(option.label, option.value));
+      storage.value = storageMode(base);
+      storage.setAttribute("aria-label", "Como guardar " + label);
       const volume = document.createElement("span");
       volume.className = "itemvol";
       const nameCell = document.createElement("th");
@@ -407,7 +408,7 @@ class SpaceEstimatorElement extends HTMLElement {
           const typical = findTypicalItem(name!.value);
           if (!typical || measured) return;
           height.value = String(typical.height); length.value = String(typical.length); width.value = String(typical.width);
-          stackable.checked = typical.stackable;
+          storage.value = storageMode(typical);
           refreshTotals();
         });
         nameCell.append(name);
@@ -417,7 +418,7 @@ class SpaceEstimatorElement extends HTMLElement {
       const remove = document.createElement("button");
       remove.type = "button"; remove.textContent = "×"; remove.title = "Remover";
       remove.setAttribute("aria-label", "Remover " + label);
-      const row: ReviewRow = { base, name, quantity, height, length, width, stackable, volume, row: tr };
+      const row: ReviewRow = { base, name, quantity, height, length, width, storage, volume, row: tr };
       remove.addEventListener("click", () => {
         rows.splice(rows.indexOf(row), 1);
         tr.remove();
@@ -425,12 +426,13 @@ class SpaceEstimatorElement extends HTMLElement {
         recheck();
         addButton.focus();
       });
-      for (const field of [quantity, length, width, height, stackable]) field.addEventListener("input", refreshTotals);
+      for (const field of [quantity, length, width, height]) field.addEventListener("input", refreshTotals);
+      storage.addEventListener("change", refreshTotals);
       for (const field of [name, quantity, height, length, width]) field?.addEventListener("input", recheck);
       tr.append(nameCell);
-      const labels = ["Qtd.", "A (m)", "L (m)", "P (m)", "Empilha", "Volume", ""];
-      const classes = ["num", "num", "num", "num", "check", "vol", "del"];
-      [quantity, height, length, width, stackable, volume, remove].forEach((element, i) => {
+      const labels = ["Qtd.", "A (m)", "L (m)", "P (m)", "Guardar", "Volume", ""];
+      const classes = ["num", "num", "num", "num", "store", "vol", "del"];
+      [quantity, height, length, width, storage, volume, remove].forEach((element, i) => {
         const td = document.createElement("td");
         td.dataset.label = labels[i];
         td.className = classes[i]!;
@@ -456,7 +458,7 @@ class SpaceEstimatorElement extends HTMLElement {
     });
     const legend = document.createElement("p");
     legend.className = "muted legend";
-    legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P.";
+    legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P. Guardar em pé (sofá, colchão, mesa apoiados na lateral) ou empilhado (caixas) ocupa menos piso.";
     result.append(wrap, addButton, legend);
     refreshTotals();
     result.append(totals);
@@ -530,14 +532,15 @@ class SpaceEstimatorElement extends HTMLElement {
     confidence.textContent = "Confiança: " + confidenceLabel(finalData.confidence) + " · " + statusLabel(finalData.status);
     card.append(title, spaceComparison(finalData), confidence, itemsSummary(finalData.items ?? []));
     result.append(card);
-    // Public page: the customer can ask for a quote (<space-estimator quote-request>).
-    if (this.hasAttribute("quote-request")) result.append(this.quoteForm(finalData));
+    // Notes (how to store, what to check) come right after the box, before the quote form.
     for (const warning of finalData.warnings ?? []) {
       const note = document.createElement("div");
       note.className = "notice";
       note.textContent = warning;
       result.append(note);
     }
+    // Public page: the customer can ask for a quote (<space-estimator quote-request>).
+    if (this.hasAttribute("quote-request")) result.append(this.quoteForm(finalData));
     this.dispatchEvent(new CustomEvent("space-estimate-created", { detail: finalData, bubbles: true, composed: true }));
   }
 
