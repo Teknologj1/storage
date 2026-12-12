@@ -276,6 +276,21 @@ export class PostgresStore implements AuditRepository {
     );
     return r.rows[0] ? toQuote(r.rows[0]) : undefined;
   }
+  /** Deletes a request and its contact data; returns it, or undefined when it is not in this operation. */
+  async deleteQuote(tenantId: string, quoteId: string): Promise<QuoteRecord | undefined> {
+    const r = await this.pool.query(`DELETE FROM quote_requests AS q WHERE q.tenant_id=$1 AND q.id=$2 RETURNING ${QUOTE_COLUMNS}`, [tenantId, quoteId]);
+    return r.rows[0] ? toQuote(r.rows[0]) : undefined;
+  }
+  /** Photos go back to the normal retention (hours after upload); returns those whose time is already over. */
+  async restoreAssetRetention(tenantId: string, assetIds: string[], hours: number): Promise<ImageAssetRecord[]> {
+    if (!assetIds.length) return [];
+    const r = await this.pool.query(
+      `UPDATE image_assets SET expires_at = created_at + make_interval(hours => $3) WHERE tenant_id=$1 AND id = ANY($2::text[])
+       RETURNING ${ASSET_COLUMNS}, expires_at <= now() AS expired`,
+      [tenantId, assetIds, hours],
+    );
+    return r.rows.filter((row) => row.expired).map(toAsset);
+  }
   /** Contact data is kept until 12 months after the request was closed or lost (privacy policy). */
   async pruneClosedQuotes(): Promise<number> {
     const r = await this.pool.query("DELETE FROM quote_requests WHERE status IN ('fechada', 'perdida') AND updated_at < now() - interval '12 months'");

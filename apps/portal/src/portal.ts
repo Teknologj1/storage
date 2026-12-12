@@ -466,6 +466,7 @@ $("#quoteStatus").addEventListener("change", () => void loadQuotes());
 setInterval(() => { if (tenantId && current && !document.body.classList.contains("must-change") && document.visibilityState === "visible") void loadQuotes(); }, 60_000);
 
 async function openQuote(id: string): Promise<void> {
+  formMessage("#quotesMsg", "");
   const detail = $("#quoteDetail");
   detail.hidden = false;
   detail.innerHTML = '<p class="muted">Carregando cotação...</p>';
@@ -493,7 +494,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     '<div class="qhead"><div><div class="muted">Pedido em ' + esc(dateTime(quote.createdAt)) + '</div><div class="qcode">' + esc(quote.code) + '</div></div><div class="linkrow">' +
     '<a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="' + esc("https://wa.me/" + quote.whatsapp + "?text=" + encodeURIComponent(reply)) + '">Responder no WhatsApp</a>' +
     (quote.email ? '<a class="btn light" style="text-decoration:none" href="' + esc("mailto:" + quote.email + "?subject=" + encodeURIComponent("Cotação " + quote.code)) + '">E-mail</a>' : "") +
-    '<button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
+    '<button class="btn danger owner-only" type="button" id="deleteQuote">Excluir</button><button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
     '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv"><dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
     '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
     formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd></dl>' +
@@ -507,6 +508,23 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
   ($("#qNotes") as HTMLTextAreaElement).value = quote.notes ?? "";
   $("#closeQuote").addEventListener("click", () => { $("#quoteDetail").hidden = true; $("#quoteDetail").replaceChildren(); });
+  // Owners: removes the customer's contact data; the photos go back to the 24-hour rule and the estimate stays in the history.
+  $("#deleteQuote").addEventListener("click", async (event) => {
+    if (!confirm("Excluir a cotação " + quote.code + "? O nome, o WhatsApp e o e-mail do cliente são apagados, e as fotos são excluídas (ou ficam só até completar 24 horas do envio). A estimativa continua no histórico. Não dá para desfazer.")) return;
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    try {
+      await api("/v1/quotes/" + encodeURIComponent(quote.id), { method: "DELETE" });
+      $("#quoteDetail").hidden = true;
+      $("#quoteDetail").replaceChildren();
+      formMessage("#quotesMsg", "Cotação " + quote.code + " excluída.", true);
+      await loadQuotes();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+      button.disabled = false;
+      formMessage("#quoteMsg", error instanceof Error ? error.message : "Não foi possível excluir.");
+    }
+  });
   $("#quoteForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = (event.currentTarget as HTMLFormElement).querySelector("button") as HTMLButtonElement;

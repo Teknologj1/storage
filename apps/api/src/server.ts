@@ -878,6 +878,34 @@ app.patch<{ Params: { id: string }; Body: { status?: unknown; notes?: unknown } 
   return updated;
 });
 
+// Owners delete a request (a test, spam, or a customer who asked to be forgotten): the contact data goes away and
+// the photos go back to the normal 24-hour retention, so those older than that are deleted now. The estimate stays.
+app.delete<{ Params: { id: string } }>("/api/v1/quotes/:id", async (request, reply) => {
+  const principal = await operator(request, reply);
+  if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem excluir cotações.");
+  const { store, images } = await getServices();
+  await findQuote(store, principal.tenantId, request.params.id);
+  const deleted = await store.deleteQuote(principal.tenantId, request.params.id);
+  if (!deleted) throw quoteNotFound();
+  const estimate = await store.getEstimate(principal.tenantId, deleted.estimateId);
+  let photosDeleted = 0;
+  for (const asset of await store.restoreAssetRetention(principal.tenantId, estimate?.photoAssetIds ?? [], PHOTO_RETENTION_HOURS)) {
+    try {
+      await images.delete(asset);
+      await store.deleteAsset(asset.assetId);
+      photosDeleted += 1;
+    } catch (error) {
+      // Already expired: the daily cleanup tries again.
+      app.log.error({ err: error, assetId: asset.assetId }, "photo deletion failed");
+    }
+  }
+  await appendAudit(store, {
+    estimateId: deleted.estimateId, tenantId: principal.tenantId, type: "quote.deleted", actor: "operator",
+    payload: { quoteId: deleted.id, code: deleted.code, photosDeleted },
+  });
+  return reply.code(200).send({ deleted: true, code: deleted.code, photosDeleted });
+});
+
 app.get<{ Params: { id: string; assetId: string } }>("/api/v1/quotes/:id/photos/:assetId", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store, images } = await getServices();

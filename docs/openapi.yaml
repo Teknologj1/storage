@@ -433,6 +433,22 @@ paths:
               schema: { $ref: "#/components/schemas/Quote" }
         "400": { description: "`invalid_quote_update`" }
         "404": { description: "`quote_not_found` nesta operação" }
+    delete:
+      summary: Excluir a cotação (só donos)
+      description: Apaga o pedido e os dados de contato. As fotos voltam ao prazo normal de 24 horas desde o envio; as que já passaram disso são apagadas na hora. A estimativa continua no histórico.
+      responses:
+        "200":
+          description: Cotação excluída
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  code: { type: string }
+                  photosDeleted: { type: integer }
+        "403": { description: "`owner_required`" }
+        "404": { description: "`quote_not_found` nesta operação" }
   /v1/quotes/{id}/photos/{assetId}:
     get:
       summary: Bytes de uma foto da cotação (sem link público)
