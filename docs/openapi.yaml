@@ -226,6 +226,7 @@ paths:
   /v1/estimates:
     get:
       summary: Listar histórico da operação (inclui as estimativas feitas pela página pública)
+      description: As 200 mais recentes. Cada item é um EstimateResult com `origin` (`customer` = link do cliente, `team` = equipe) e `quote` (`{id, code, status}` do pedido de cotação, ou null).
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
       responses:
@@ -432,6 +433,22 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Quote" }
         "400": { description: "`invalid_quote_update`" }
+        "404": { description: "`quote_not_found` nesta operação" }
+    delete:
+      summary: Excluir a cotação (só donos)
+      description: Apaga o pedido e os dados de contato. As fotos voltam ao prazo normal de 24 horas desde o envio; as que já passaram disso são apagadas na hora. A estimativa continua no histórico.
+      responses:
+        "200":
+          description: Cotação excluída
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  code: { type: string }
+                  photosDeleted: { type: integer }
+        "403": { description: "`owner_required`" }
         "404": { description: "`quote_not_found` nesta operação" }
   /v1/quotes/{id}/photos/{assetId}:
     get:

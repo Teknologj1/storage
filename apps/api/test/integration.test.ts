@@ -199,7 +199,9 @@ test("customer page: a session per visitor, limited to its own estimates", { ski
   // The operation sees the customer's estimate, recorded as coming from the public page.
   const owner = cookiesOf(await login(OWNER));
   const list = await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: owner } });
-  assert.ok(list.json().some((e: { estimateId: string }) => e.estimateId === id));
+  const listed = list.json().find((e: { estimateId: string }) => e.estimateId === id);
+  assert.equal(listed.origin, "customer");
+  assert.equal(listed.quote, null);
   const audit = await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/audit`, headers: { cookie: owner } });
   const actors = Object.fromEntries(audit.json().map((e: { type: string; actor: string }) => [e.type, e.actor]));
   assert.deepEqual(actors, {
@@ -469,6 +471,48 @@ test("team quotes: list, search, detail with photos, status changes; other opera
   const cleanup = await app.inject({ method: "GET", url: "/api/internal/cleanup", headers: { authorization: "Bearer segredo-do-cron" } });
   assert.equal(cleanup.json().quotes, 1);
   assert.equal((await db.query("SELECT 1 FROM quote_requests WHERE id=$1", [latest.id])).rowCount, 0);
+});
+
+test("owners delete a quote: contact data and old photos go, recent photos back to 24 hours, the estimate stays", { skip }, async () => {
+  const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {}, remoteAddress: "10.0.3.8" }));
+  const { estimate: created, photos } = await estimate("/api/public/v1", customer);
+  const id = created.json().estimateId;
+  await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: created.json().items } });
+  const request = () => app.inject({ method: "POST", url: `/api/public/v1/estimates/${id}/quote`, headers: { cookie: customer }, remoteAddress: "10.0.3.8",
+    payload: { name: "Carla Teste", whatsapp: "(31) 98888-7777", contactConsent: true } });
+  const requested = await request();
+  assert.equal(requested.statusCode, 201, requested.body);
+  const quoteId = (await db.query("SELECT id FROM quote_requests WHERE estimate_id=$1", [id])).rows[0].id as string;
+  // One photo was sent two days ago (past the 24-hour rule); the other is recent.
+  await db.query("UPDATE image_assets SET created_at = now() - interval '2 days' WHERE id=$1", [photos[0]!.assetId]);
+
+  const remove = (cookie: string) => app.inject({ method: "DELETE", url: `/api/v1/quotes/${quoteId}`, headers: { cookie } });
+  assert.equal((await app.inject({ method: "DELETE", url: `/api/v1/quotes/${quoteId}` })).statusCode, 401);
+  const attendant = cookiesOf(await login("atendente@boxly.test", PASSWORD, "10.0.3.9"));
+  const refused = await remove(attendant);
+  assert.equal(refused.statusCode, 403);
+  assert.equal(refused.json().error, "owner_required");
+  const other = cookiesOf(await login(OTHER, PASSWORD, "10.0.3.10"));
+  assert.equal((await remove(other)).statusCode, 404);
+
+  const deleted = await remove(quoteOwner);
+  assert.equal(deleted.statusCode, 200, deleted.body);
+  assert.deepEqual(deleted.json(), { deleted: true, code: requested.json().code, photosDeleted: 1 });
+  assert.equal((await db.query("SELECT 1 FROM quote_requests WHERE id=$1", [quoteId])).rowCount, 0);
+  const left = await db.query("SELECT id, expires_at < now() + interval '25 hours' AS normal FROM image_assets WHERE id = ANY($1)", [photos.map((photo) => photo.assetId)]);
+  assert.deepEqual(left.rows, [{ id: photos[1]!.assetId, normal: true }]);
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/estimates/${id}`, headers: { cookie: quoteOwner } })).statusCode, 200);
+  const audit = (await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/audit`, headers: { cookie: quoteOwner } })).json();
+  const event = audit.find((e: { type: string }) => e.type === "quote.deleted");
+  assert.deepEqual(event.payload, { quoteId, code: requested.json().code, photosDeleted: 1 });
+  assert.ok(!JSON.stringify(audit).includes("Carla"));
+  assert.equal((await remove(quoteOwner)).json().error, "quote_not_found");
+  // The customer may ask again: a new request with a new code.
+  const again = await request();
+  assert.equal(again.statusCode, 201, again.body);
+  assert.notEqual(again.json().code, requested.json().code);
+  const history = (await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: quoteOwner } })).json();
+  assert.deepEqual(history.find((e: { estimateId: string }) => e.estimateId === id).quote?.code, again.json().code);
 });
 
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {

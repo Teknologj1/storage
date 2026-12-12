@@ -22,6 +22,11 @@ export interface QuoteRecord {
   id: string; tenantId: string; estimateId: string; code: string; name: string; whatsapp: string; email: string | null;
   status: QuoteStatus; notes: string; createdAt: string; updatedAt: string;
 }
+/** An estimate in the team's history: made by the customer (public page) or by the team, and its quote request. */
+export interface EstimateListItem extends EstimateResult {
+  origin: "customer" | "team";
+  quote: { id: string; code: string; status: QuoteStatus } | null;
+}
 /** A quote in the team's list, with the estimate's numbers. */
 export interface QuoteSummary extends QuoteRecord {
   boxLabel: string | null; totalVolumeM3: number; estimatedFloorAreaM2: number; estimateStatus: EstimateResult["status"];
@@ -276,6 +281,21 @@ export class PostgresStore implements AuditRepository {
     );
     return r.rows[0] ? toQuote(r.rows[0]) : undefined;
   }
+  /** Deletes a request and its contact data; returns it, or undefined when it is not in this operation. */
+  async deleteQuote(tenantId: string, quoteId: string): Promise<QuoteRecord | undefined> {
+    const r = await this.pool.query(`DELETE FROM quote_requests AS q WHERE q.tenant_id=$1 AND q.id=$2 RETURNING ${QUOTE_COLUMNS}`, [tenantId, quoteId]);
+    return r.rows[0] ? toQuote(r.rows[0]) : undefined;
+  }
+  /** Photos go back to the normal retention (hours after upload); returns those whose time is already over. */
+  async restoreAssetRetention(tenantId: string, assetIds: string[], hours: number): Promise<ImageAssetRecord[]> {
+    if (!assetIds.length) return [];
+    const r = await this.pool.query(
+      `UPDATE image_assets SET expires_at = created_at + make_interval(hours => $3) WHERE tenant_id=$1 AND id = ANY($2::text[])
+       RETURNING ${ASSET_COLUMNS}, expires_at <= now() AS expired`,
+      [tenantId, assetIds, hours],
+    );
+    return r.rows.filter((row) => row.expired).map(toAsset);
+  }
   /** Contact data is kept until 12 months after the request was closed or lost (privacy policy). */
   async pruneClosedQuotes(): Promise<number> {
     const r = await this.pool.query("DELETE FROM quote_requests WHERE status IN ('fechada', 'perdida') AND updated_at < now() - interval '12 months'");
@@ -285,9 +305,17 @@ export class PostgresStore implements AuditRepository {
     const r = await this.pool.query("SELECT count(*)::int AS n FROM estimates WHERE tenant_id=$1 AND created_at > now() - make_interval(hours => $2)", [tenantId, hours]);
     return Number(r.rows[0].n);
   }
-  async listEstimates(tenantId: string): Promise<EstimateResult[]> {
-    const r = await this.pool.query("SELECT result FROM estimates WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200", [tenantId]);
-    return r.rows.map((row) => row.result as EstimateResult);
+  /** History: newest first, with where it came from and the quote request made for it, if any. */
+  async listEstimates(tenantId: string): Promise<EstimateListItem[]> {
+    const r = await this.pool.query(
+      `SELECT e.result, e.customer_session_id IS NOT NULL AS from_customer, q.id AS quote_id, q.code AS quote_code, q.status AS quote_status
+       FROM estimates e LEFT JOIN quote_requests q ON q.estimate_id=e.id AND q.tenant_id=e.tenant_id
+       WHERE e.tenant_id=$1 ORDER BY e.created_at DESC LIMIT 200`, [tenantId]);
+    return r.rows.map((row) => ({
+      ...row.result as EstimateResult,
+      origin: row.from_customer ? "customer" : "team",
+      quote: row.quote_id ? { id: row.quote_id, code: row.quote_code, status: row.quote_status } : null,
+    }));
   }
   async append(event: AuditEvent): Promise<void> {
     await this.pool.query(
