@@ -9,7 +9,7 @@ import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
 import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
 import { DEMO_BOXES } from "./demo-catalog.js";
-import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv } from "./config.js";
+import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv, visionMode, visionProviderLooksLikeKey } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
 import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, type QuoteStatus } from "./persistence.js";
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
@@ -123,20 +123,20 @@ export function getServices(): Promise<Services> {
   return servicesPromise;
 }
 
+/** Closes the database pool and forgets a cached startup failure; the next request starts afresh. */
 export async function closeServices(): Promise<void> {
   const pending = servicesPromise;
   servicesPromise = undefined;
+  lastFailure = undefined;
   if (pending) await (await pending.catch(() => undefined))?.store.close();
-}
-
-function visionMode(): string {
-  return (readEnv(ENV.visionProvider) ?? "demo").toLowerCase();
 }
 
 async function createServices(): Promise<Services> {
   const providerMode = visionMode();
-  if (providerMode !== "demo" && providerMode !== "openai" && providerMode !== "anthropic") {
-    throw new StartupError("vision_provider_invalid", 'VISION_PROVIDER deve ser "demo", "openai" ou "anthropic".');
+  if (providerMode === "invalid") {
+    throw new StartupError("vision_provider_invalid", visionProviderLooksLikeKey()
+      ? "VISION_PROVIDER recebeu uma chave de API. Use VISION_PROVIDER=openai (ou anthropic) e coloque a chave em OPENAI_API_KEY (ou ANTHROPIC_API_KEY). Depois, troque essa chave no painel do provedor."
+      : 'VISION_PROVIDER deve ser "demo", "openai" ou "anthropic".');
   }
   const openaiKey = readEnv(ENV.openaiKey);
   if (providerMode === "openai" && !openaiKey) {

@@ -57,6 +57,10 @@ Em **Settings → Environment Variables**, confira se existem estas variáveis n
 | `CRON_SECRET` | texto longo e aleatório | Limpeza diária das fotos vencidas. |
 | `DAILY_ESTIMATE_LIMIT` | opcional, padrão 200 | Máximo de estimativas por dia. Protege o gasto com a IA. |
 
+> **Atenção:** em `VISION_PROVIDER` vai só a palavra `openai`. A chave (o texto longo que começa com `sk-`) vai em `OPENAI_API_KEY`. Se a chave cair no campo errado, troque-a na OpenAI, porque ela deve ser tratada como exposta.
+
+Para gerar o `CRON_SECRET`, use qualquer texto longo e aleatório, com 40 caracteres ou mais, por exemplo de um gerador de senhas. Ele não é a chave da OpenAI.
+
 ### 2.2 Tempo da função
 
 Em **Settings → Functions** (*Function Max Duration*), a duração máxima precisa ser de pelo menos **120 segundos**. Uma análise leva de alguns segundos a cerca de 1 minuto. Com o *Fluid compute* ligado, que é o padrão nos projetos novos, o limite costuma já ser maior.
@@ -162,6 +166,8 @@ O gasto aparece no painel da OpenAI (*Usage*), que pode levar algumas horas para
 | "Não foi possível analisar as fotos" | Veja se ainda há crédito e se o limite da OpenAI não foi atingido. Confira também `/api/readyz`. Enquanto isso, o cliente pode tocar em **Preencher a lista à mão**. |
 | `/api/readyz` mostra `demo` | Coloque `VISION_PROVIDER=openai` em Production e faça o Redeploy. |
 | `/api/readyz` mostra `openai_key_missing` | Coloque `OPENAI_API_KEY` em Production e faça o Redeploy. |
+| `/api/readyz` mostra `vision_provider_invalid` | `VISION_PROVIDER` está com outro valor. Deixe só `openai`. Se a mensagem disser que o campo recebeu uma chave de API, troque essa chave na OpenAI, cadastre a nova em `OPENAI_API_KEY` e faça o Redeploy. |
+| `"cronSecret": false` | Falta o `CRON_SECRET`, e as fotos vencidas não são apagadas sozinhas. Cadastre-o e faça o Redeploy. |
 | A análise sempre falha depois de 1 a 2 minutos | Aumente a duração máxima em **Settings → Functions** (passo 2.2). |
 | "limite diário de estimativas" | Aumente `DAILY_ESTIMATE_LIMIT` e faça o Redeploy, ou espere o dia seguinte. |
 | Box maior do que deveria | Na conferência, veja as medidas e a coluna **Guardar**. Confira também as medidas e a porta dos boxes no catálogo. Se o erro se repetir, guarde o caso para a calibração. |
