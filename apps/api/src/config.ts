@@ -22,6 +22,9 @@ export const ENV = {
   ownerEmails: ["OWNER_EMAILS"],
   localAuthPassword: ["LOCAL_AUTH_PASSWORD"],
   dailyEstimateLimit: ["DAILY_ESTIMATE_LIMIT"],
+  resendKey: ["RESEND_API_KEY"],
+  emailFrom: ["EMAIL_FROM"],
+  publicAppUrl: ["PUBLIC_APP_URL"],
 } as const;
 
 export function readEnv(names: readonly string[]): string | undefined {
@@ -62,6 +65,8 @@ export function configPresence(): Record<string, boolean | string> {
     visionProvider: visionMode(),
     openaiKey: Boolean(readEnv(ENV.openaiKey)),
     anthropicKey: Boolean(readEnv(ENV.anthropicKey)),
+    resendKey: Boolean(readEnv(ENV.resendKey)),
+    emailFrom: Boolean(readEnv(ENV.emailFrom)),
   };
 }
 

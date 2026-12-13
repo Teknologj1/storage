@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS quote_requests (
   UNIQUE (tenant_id, code)
 );
 CREATE INDEX IF NOT EXISTS quote_requests_tenant_created_idx ON quote_requests(tenant_id, created_at DESC);
+-- Password reset links sent by e-mail: only the token's hash is kept; each link works once, for 1 hour.
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash char(64) PRIMARY KEY, email text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL, used_at timestamptz
+);
 DO $$
 DECLARE t text;
 BEGIN
@@ -80,9 +85,17 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('estimates') AND attname = 'photo_asset_ids' AND NOT attisdropped) THEN
     ALTER TABLE estimates ADD COLUMN photo_asset_ids text[];
   END IF;
+  -- Monthly price of a box, seen only by the team (never in estimates or public pages).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('storage_boxes') AND attname = 'monthly_price' AND NOT attisdropped) THEN
+    ALTER TABLE storage_boxes ADD COLUMN monthly_price numeric(12,2);
+  END IF;
+  -- E-mails that get a notice of each new quote request (empty: the operation's owners).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'notify_emails' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN notify_emails text[];
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
-  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests'] LOOP
+  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets'] LOOP
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(t)) THEN
       EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     END IF;

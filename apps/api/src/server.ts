@@ -9,9 +9,10 @@ import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
 import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
 import { DEMO_BOXES } from "./demo-catalog.js";
+import { emailConfigured, passwordResetEmail, publicAppUrl, quoteNoticeEmail, sendEmail } from "./mailer.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv, visionMode, visionProviderLooksLikeKey } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
-import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, type QuoteStatus } from "./persistence.js";
+import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, type QuoteStatus, type TenantRecord } from "./persistence.js";
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
@@ -449,6 +450,58 @@ function adminOf(auth: AuthProvider): AuthAdmin {
   return auth.admin;
 }
 
+// Forgotten password: a link by e-mail (Resend) that works once, for an hour.
+const RESET_MINUTES = 60;
+const FORGOT_MESSAGE = "Se este e-mail tiver acesso à área da equipe, enviamos um link para criar uma nova senha. Confira a caixa de entrada e o spam.";
+app.post<{ Body: { email?: unknown } }>("/api/v1/auth/forgot", async (request, reply) => {
+  const email = typeof request.body?.email === "string" ? normalizeEmail(request.body.email) : "";
+  if (!EMAIL_RE.test(email) || email.length > 120) return reply.code(400).send({ error: "invalid_email", message: "Informe o e-mail da sua conta." });
+  const { store, auth } = await getServices();
+  const appUrl = publicAppUrl();
+  if (!auth.admin || !appUrl || (!emailConfigured() && isVercel)) {
+    return reply.code(503).send({ error: "password_reset_unavailable", message: "A recuperação por e-mail ainda não está configurada. Peça a um dono da operação para gerar uma senha temporária (menu Equipe)." });
+  }
+  await limit(store, "forgot-ip:" + clientIp(request), 10, 3600, "Muitos pedidos de nova senha. Aguarde alguns minutos e tente novamente.");
+  await limit(store, "forgot-email:" + email, 3, 3600, "Muitos pedidos de nova senha para este e-mail. Aguarde uma hora e tente novamente.");
+  // The answer is the same whether or not the e-mail has an account, so it cannot be used to find out who does.
+  if (await store.isMemberAnywhere(email)) {
+    const token = randomBytes(32).toString("base64url");
+    await store.createPasswordReset(sha256(token), email, RESET_MINUTES);
+    const url = appUrl + "/equipe/?redefinir=" + token;
+    if (emailConfigured()) await sendEmail(passwordResetEmail({ to: email, url, minutes: RESET_MINUTES }), request.log);
+    else request.log.info({ email, url }, "E-mail não configurado (RESEND_API_KEY/EMAIL_FROM): link de nova senha só no log local");
+  }
+  return { status: "sent", message: FORGOT_MESSAGE };
+});
+app.post<{ Body: { token?: unknown } }>("/api/v1/auth/reset/check", async (request, reply) => {
+  const token = typeof request.body?.token === "string" ? request.body.token : "";
+  const { store } = await getServices();
+  const email = token && token.length <= 100 ? await store.findPasswordReset(sha256(token)) : undefined;
+  if (!email) return reply.code(410).send({ error: "reset_link_invalid", message: "Este link expirou ou já foi usado. Peça um novo em Esqueci minha senha." });
+  return { email };
+});
+app.post<{ Body: { token?: unknown; newPassword?: unknown } }>("/api/v1/auth/reset", async (request, reply) => {
+  const token = typeof request.body?.token === "string" ? request.body.token : "";
+  const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
+  const problem = passwordProblem(newPassword);
+  if (problem) return reply.code(400).send({ error: "weak_password", message: problem });
+  const { store, auth } = await getServices();
+  await limit(store, "reset-ip:" + clientIp(request), 20, 3600, "Muitas tentativas. Aguarde alguns minutos e tente novamente.");
+  const expired = () => reply.code(410).send({ error: "reset_link_invalid", message: "Este link expirou ou já foi usado. Peça um novo em Esqueci minha senha." });
+  const email = token && token.length <= 100 ? await store.findPasswordReset(sha256(token)) : undefined;
+  if (!email || !auth.admin) return expired();
+  const userId = await auth.admin.findUserId(email);
+  if (!userId) return expired();
+  await auth.admin.setPassword(userId, newPassword, false);
+  if (!await store.usePasswordReset(sha256(token))) return expired();
+  // Signs the person in, as after a normal login.
+  const session = await auth.signIn(email, newPassword);
+  const memberships = await store.listMemberships(email);
+  if (!session || memberships.length === 0) return { status: "password_changed" };
+  setSessionCookies(request, reply, session);
+  return sessionBody(session.user, memberships, memberships[0]!);
+});
+
 // Minha conta: everyone changes their own password (required after signing in with a temporary one).
 app.post<{ Body: { currentPassword?: unknown; newPassword?: unknown } }>("/api/v1/auth/password", async (request, reply) => {
   const principal = await signedInOperator(request, reply);
@@ -577,6 +630,9 @@ app.post<{ Params: { email: string } }>("/api/v1/team/:email/reset-password", as
   return { email: member.email, temporaryPassword: password };
 });
 
+/** What the public page may know about an operation: not who gets the quote notices. */
+const publicTenant = ({ notifyEmails: _notice, ...tenant }: TenantRecord) => tenant;
+
 // ---------------------------------------------------------------------------
 // Customer session for the public estimate page: /estimar/ (main operation) or /estimar/?empresa=<tenant>
 app.post<{ Body: { tenantId?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
@@ -589,14 +645,14 @@ app.post<{ Body: { tenantId?: unknown } }>("/api/public/v1/sessions", async (req
   const current = parseCookies(request.headers.cookie)[COOKIE.customer];
   if (current) {
     const session = await store.getCustomerSession(sha256(current));
-    if (session?.tenantId === tenantId) return { tenant, expiresAt: session.expiresAt };
+    if (session?.tenantId === tenantId) return { tenant: publicTenant(tenant), expiresAt: session.expiresAt };
   }
   await limit(store, "session-ip:" + clientIp(request), 30, 3600, "Muitos atendimentos iniciados a partir desta rede. Aguarde alguns minutos e tente novamente.");
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_HOURS * 3600 * 1000);
   await store.createCustomerSession({ id: randomUUID(), tenantId, tokenHash: sha256(token), expiresAt });
   reply.header("set-cookie", serializeCookie(COOKIE.customer, token, { maxAge: CUSTOMER_SESSION_HOURS * 3600, secure: secureCookies(request) }));
-  return reply.code(201).send({ tenant, expiresAt: expiresAt.toISOString() });
+  return reply.code(201).send({ tenant: publicTenant(tenant), expiresAt: expiresAt.toISOString() });
 });
 
 // ---------------------------------------------------------------------------
@@ -604,18 +660,27 @@ app.post<{ Body: { tenantId?: unknown } }>("/api/public/v1/sessions", async (req
 app.get("/api/v1/boxes", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store } = await getServices();
-  return store.getBoxes(principal.tenantId);
+  return store.getPricedBoxes(principal.tenantId);
 });
-app.put<{ Body: { tenantId?: string; boxes?: StorageBox[] } }>("/api/v1/boxes", async (request, reply) => {
+/** Price in reais, up to 1 million, with cents; null or absent when not filled in. */
+const validPrice = (value: unknown) => value === undefined || value === null || (typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1_000_000);
+app.put<{ Body: { tenantId?: string; boxes?: Array<StorageBox & { monthlyPrice?: number | null }> } }>("/api/v1/boxes", async (request, reply) => {
   const principal = await operator(request, reply);
   const boxes = request.body?.boxes;
   if (!Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
     !box || typeof box.id !== "string" || !box.id || typeof box.label !== "string" || !box.label || typeof box.available !== "boolean" ||
-    [box.usableLengthM, box.usableWidthM, box.usableHeightM, box.doorWidthM, box.doorHeightM].some((n) => !Number.isFinite(n) || n <= 0)
-  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos e medidas maiores que zero." });
+    [box.usableLengthM, box.usableWidthM, box.usableHeightM, box.doorWidthM, box.doorHeightM].some((n) => !Number.isFinite(n) || n <= 0) ||
+    !validPrice(box.monthlyPrice)
+  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos, medidas maiores que zero e preço em reais (ou em branco)." });
+  // Only the known fields are stored: anything else sent with a box would end up in estimates.
+  const clean = boxes.map((box) => ({
+    id: box.id, label: box.label, usableLengthM: box.usableLengthM, usableWidthM: box.usableWidthM, usableHeightM: box.usableHeightM,
+    doorWidthM: box.doorWidthM, doorHeightM: box.doorHeightM, available: box.available,
+    monthlyPrice: typeof box.monthlyPrice === "number" ? Math.round(box.monthlyPrice * 100) / 100 : null,
+  }));
   const { store } = await getServices();
-  await store.saveBoxes(principal.tenantId, boxes);
-  return { tenantId: principal.tenantId, boxes };
+  await store.saveBoxes(principal.tenantId, clean);
+  return { tenantId: principal.tenantId, boxes: await store.getPricedBoxes(principal.tenantId) };
 });
 
 // ---------------------------------------------------------------------------
@@ -821,6 +886,14 @@ app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; e
     });
   }
   const tenant = await store.getTenant(principal.tenantId);
+  if (created && tenant && emailConfigured()) {
+    // A failed notice never blocks the customer: the quote is already in the panel.
+    const to = tenant.notifyEmails.length ? tenant.notifyEmails : await store.ownerEmails(principal.tenantId);
+    await sendEmail(quoteNoticeEmail({
+      to, tenantName: tenant.name, code: quote.code, customerName: quote.name, whatsapp: quote.whatsapp,
+      result: record.result, panelUrl: publicAppUrl(),
+    }), request.log);
+  }
   const text = quoteMessage({ code: quote.code, tenantName: tenant?.name ?? "", customerName: quote.name, result: record.result });
   return reply.code(created ? 201 : 200).send({
     code: quote.code, status: quote.status, createdAt: quote.createdAt, photoRetentionDays: QUOTE_PHOTO_DAYS,
@@ -938,7 +1011,14 @@ app.get("/api/v1/tenant", async (request, reply) => {
   if (!tenant) throw new HttpError(404, "tenant_not_found", "Operação não encontrada.");
   return { ...tenant, role: principal.role };
 });
-app.put<{ Body: { name?: unknown; whatsapp?: unknown; legalName?: unknown; cnpj?: unknown; privacyEmail?: unknown } }>("/api/v1/tenant", async (request, reply) => {
+/** Up to 5 e-mails, separated by commas, semicolons, spaces or lines; undefined when one is invalid. */
+function noticeEmailsOf(raw: unknown): string[] | undefined {
+  const parts = Array.isArray(raw) ? raw : typeof raw === "string" && raw.length <= 800 ? raw.split(/[,;\s]+/) : undefined;
+  if (!parts) return undefined;
+  const emails = [...new Set(parts.map((part) => typeof part === "string" ? normalizeEmail(part) : "").filter(Boolean))];
+  return emails.length <= 5 && emails.every((email) => EMAIL_RE.test(email) && email.length <= 120) ? emails : undefined;
+}
+app.put<{ Body: { name?: unknown; whatsapp?: unknown; legalName?: unknown; cnpj?: unknown; privacyEmail?: unknown; notifyEmails?: unknown } }>("/api/v1/tenant", async (request, reply) => {
   const principal = await operator(request, reply);
   if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem alterar o nome e o WhatsApp.");
   const name = personName(request.body?.name);
@@ -956,7 +1036,9 @@ app.put<{ Body: { name?: unknown; whatsapp?: unknown; legalName?: unknown; cnpj?
   if (!cnpj.ok) return reply.code(400).send({ error: "invalid_cnpj", message: "CNPJ inválido. Confira os números e os dígitos finais, ou deixe em branco." });
   const privacyEmail = optionalField(request.body?.privacyEmail, stored.privacyEmail, privacyEmailOf);
   if (!privacyEmail.ok) return reply.code(400).send({ error: "invalid_privacy_email", message: "Confira o e-mail para privacidade ou deixe em branco." });
-  await store.updateTenant(principal.tenantId, { name, whatsapp, legalName: legalName.value, cnpj: cnpj.value, privacyEmail: privacyEmail.value });
+  const notifyEmails = request.body?.notifyEmails === undefined ? stored.notifyEmails : noticeEmailsOf(request.body.notifyEmails ?? "");
+  if (!notifyEmails) return reply.code(400).send({ error: "invalid_notify_emails", message: "Confira os e-mails de aviso (até 5, separados por vírgula) ou deixe em branco." });
+  await store.updateTenant(principal.tenantId, { name, whatsapp, legalName: legalName.value, cnpj: cnpj.value, privacyEmail: privacyEmail.value, notifyEmails });
   return { ...(await store.getTenant(principal.tenantId))!, role: principal.role };
 });
 

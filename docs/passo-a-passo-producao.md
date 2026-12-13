@@ -56,6 +56,9 @@ Em **Settings → Environment Variables**, confira se existem estas variáveis n
 | `OWNER_EMAILS` | o seu e-mail | Primeiro dono do painel. |
 | `CRON_SECRET` | texto longo e aleatório | Limpeza diária das fotos vencidas. |
 | `DAILY_ESTIMATE_LIMIT` | opcional, padrão 200 | Máximo de estimativas por dia. Protege o gasto com a IA. |
+| `RESEND_API_KEY` | a chave `re_...` do Resend | Envia os e-mails (aviso de cotação nova e link de nova senha). Veja o passo 2.5. |
+| `EMAIL_FROM` | `Boxly <avisos@seudominio.com.br>` | Remetente dos e-mails, num domínio verificado no Resend. |
+| `PUBLIC_APP_URL` | `https://<seu-domínio>` | Endereço usado nos links dos e-mails. Sem ela, vale o domínio de produção da Vercel. |
 
 > **Atenção:** em `VISION_PROVIDER` vai só a palavra `openai`. A chave (o texto longo que começa com `sk-`) vai em `OPENAI_API_KEY`. Se a chave cair no campo errado, troque-a na OpenAI, porque ela deve ser tratada como exposta.
 
@@ -85,6 +88,24 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
+Depois do passo 2.5, também devem aparecer `"resendKey":true` e `"emailFrom":true`.
+
+### 2.5 E-mails pelo Resend
+
+O Boxly manda dois e-mails: o **aviso de cotação nova** para a equipe e o **link para criar uma nova senha** (Esqueci minha senha). Sem o Resend, nada é enviado: as cotações continuam no painel, e quem esquecer a senha pede uma temporária a um dono.
+
+1. Crie a conta em [resend.com](https://resend.com).
+2. Em **Domains → Add Domain**, informe o domínio da empresa (por exemplo `seudominio.com.br`). O Resend mostra alguns registros DNS (TXT e MX). Cadastre-os no painel onde o domínio está registrado (Registro.br, Cloudflare, GoDaddy...) e clique em **Verify**. A verificação pode levar de minutos a algumas horas.
+3. Em **API Keys → Create API Key**, dê um nome (por exemplo "Boxly produção") e escolha a permissão **Sending access**. Copie a chave: ela só aparece uma vez.
+4. Na Vercel (passo 2.1), cadastre em Production:
+   - `RESEND_API_KEY` com a chave (marque como *Sensitive*);
+   - `EMAIL_FROM` com o remetente, por exemplo `Boxly <avisos@seudominio.com.br>`. O domínio precisa ser o mesmo verificado no passo 2;
+   - `PUBLIC_APP_URL` com o endereço do site, por exemplo `https://boxly.seudominio.com.br`, se usar um domínio próprio.
+5. Faça o Redeploy (passo 2.3) e confira o `/api/readyz` (passo 2.4).
+6. Teste: no painel, saia, clique em **Esqueci minha senha** e informe o seu e-mail. O link chega em até 1 minuto. Em **Emails**, no Resend, aparece cada envio e se foi entregue.
+
+> Enquanto o domínio não estiver verificado, o Resend só entrega e-mails para o endereço da própria conta do Resend. Para a equipe receber, verifique o domínio.
+
 ---
 
 ## 3. Painel da equipe (`/equipe/`)
@@ -95,6 +116,7 @@ Entre com o seu e-mail e a sua senha.
 
 1. Preencha o **nome** que o cliente vê (por exemplo "Guarda Bem Self Storage") e o **WhatsApp** que recebe as cotações.
 2. Os **dados da empresa** (razão social, CNPJ e e-mail de privacidade) podem ficar em branco até a validação do produto. A política de privacidade usa o que estiver preenchido; enquanto estiver vazio, ela mostra o nome e o WhatsApp.
+3. Em **Avisos de cotação**, informe até 5 e-mails que recebem o aviso de cada pedido (por exemplo `vendas@seudominio.com.br`). Em branco, o aviso vai para os donos da operação. O e-mail traz o código, o cliente, o box indicado e o botão **Abrir no painel**.
 
 ### 3.2 Catálogo de boxes
 
@@ -110,10 +132,13 @@ Passos:
 1. Cadastre os boxes reais em **Adicionar box**. A área e o volume aparecem antes de salvar.
 2. Depois de cadastrar os reais, remova os boxes de exemplo (Box P, M e G) com **Remover**. O catálogo precisa ter pelo menos um box.
 3. Use **Pausar** nos boxes que estão alugados. Eles deixam de ser indicados até voltarem a ficar disponíveis.
+4. Em **Preço por mês (R$)**, informe o valor de cada box. Só a equipe vê: o preço aparece no catálogo, na estimativa e na cotação, e nunca na página do cliente. Para mudar uma medida ou o preço, use **Editar**.
 
 ### 3.3 Equipe
 
 Em **Equipe**, informe o e-mail e o papel (**Operador** ou **Dono**) e clique em **Adicionar à equipe**. Envie à pessoa a senha temporária que aparece. No primeiro acesso, ela cria uma senha própria.
+
+Quem esquecer a senha clica em **Esqueci minha senha**, na tela de entrada, e recebe um link por e-mail (precisa do passo 2.5). O link vale por 1 hora e funciona uma vez só.
 
 ### 3.4 Link para os clientes
 
@@ -168,6 +193,8 @@ O gasto aparece no painel da OpenAI (*Usage*), que pode levar algumas horas para
 | `/api/readyz` mostra `openai_key_missing` | Coloque `OPENAI_API_KEY` em Production e faça o Redeploy. |
 | `/api/readyz` mostra `vision_provider_invalid` | `VISION_PROVIDER` está com outro valor. Deixe só `openai`. Se a mensagem disser que o campo recebeu uma chave de API, troque essa chave na OpenAI, cadastre a nova em `OPENAI_API_KEY` e faça o Redeploy. |
 | `"cronSecret": false` | Falta o `CRON_SECRET`, e as fotos vencidas não são apagadas sozinhas. Cadastre-o e faça o Redeploy. |
+| O aviso de cotação ou o link de nova senha não chega | Confira `"resendKey":true` e `"emailFrom":true` no `/api/readyz`. No Resend, veja em **Emails** se o envio aparece, e em **Domains** se o domínio está verificado. Peça para olhar o spam. |
+| "A recuperação por e-mail ainda não está configurada" | Faltam `RESEND_API_KEY` ou `EMAIL_FROM` (passo 2.5). Enquanto isso, um dono gera uma senha temporária em **Equipe**. |
 | A análise sempre falha depois de 1 a 2 minutos | Aumente a duração máxima em **Settings → Functions** (passo 2.2). |
 | "limite diário de estimativas" | Aumente `DAILY_ESTIMATE_LIMIT` e faça o Redeploy, ou espere o dia seguinte. |
 | Box maior do que deveria | Na conferência, veja as medidas e a coluna **Guardar**. Confira também as medidas e a porta dos boxes no catálogo. Se o erro se repetir, guarde o caso para a calibração. |
