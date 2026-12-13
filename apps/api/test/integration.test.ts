@@ -202,6 +202,14 @@ test("customer page: a session per visitor, limited to its own estimates", { ski
   const listed = list.json().find((e: { estimateId: string }) => e.estimateId === id);
   assert.equal(listed.origin, "customer");
   assert.equal(listed.quote, null);
+  // The team sees the photos of any estimate of the operation while they are kept.
+  const photoList = await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/photos`, headers: { cookie: owner } });
+  assert.deepEqual(photoList.json(), { photoIds: photos.map((photo) => photo.assetId), photoCount: 2 });
+  const bytes = await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/photos/${photos[0]!.assetId}`, headers: { cookie: owner } });
+  assert.equal(bytes.statusCode, 200);
+  assert.equal(bytes.headers["content-type"], "image/png");
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/photos/outra`, headers: { cookie: owner } })).statusCode, 404);
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/photos`, headers: { cookie: customer } })).statusCode, 401);
   const audit = await app.inject({ method: "GET", url: `/api/v1/estimates/${id}/audit`, headers: { cookie: owner } });
   const actors = Object.fromEntries(audit.json().map((e: { type: string; actor: string }) => [e.type, e.actor]));
   assert.deepEqual(actors, {
