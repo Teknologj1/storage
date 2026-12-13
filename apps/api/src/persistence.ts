@@ -14,7 +14,11 @@ export interface TenantRecord {
   id: string; name: string; whatsapp: string | null;
   /** Privacy policy data (Operação menu); null until an owner fills it. */
   legalName: string | null; cnpj: string | null; privacyEmail: string | null;
+  /** Who gets an e-mail for each new quote request; empty means the operation's owners. */
+  notifyEmails: string[];
 }
+/** A catalog box as the team sees it: with its monthly price (null when not filled in). */
+export type PricedBox = StorageBox & { monthlyPrice: number | null };
 export type TenantUpdate = Omit<TenantRecord, "id">;
 export const QUOTE_STATUSES = ["nova", "em_atendimento", "cotacao_enviada", "fechada", "perdida"] as const;
 export type QuoteStatus = typeof QUOTE_STATUSES[number];
@@ -76,17 +80,41 @@ export class PostgresStore implements AuditRepository {
     await this.pool.query("INSERT INTO tenants(id,name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET name=COALESCE(tenants.name, EXCLUDED.name)", [tenantId, name]);
   }
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
-    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name, whatsapp, legal_name, cnpj, privacy_email FROM tenants WHERE id=$1", [tenantId]);
+    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name, whatsapp, legal_name, cnpj, privacy_email, notify_emails FROM tenants WHERE id=$1", [tenantId]);
     const row = r.rows[0];
     return row ? {
       id: row.id, name: row.name, whatsapp: row.whatsapp ?? null,
       legalName: row.legal_name ?? null, cnpj: row.cnpj ?? null, privacyEmail: row.privacy_email ?? null,
+      notifyEmails: row.notify_emails ?? [],
     } : undefined;
   }
   /** Operação menu: the name customers see, the WhatsApp for quote requests and the privacy policy data. */
   async updateTenant(tenantId: string, input: TenantUpdate): Promise<void> {
-    await this.pool.query("UPDATE tenants SET name=$2, whatsapp=$3, legal_name=$4, cnpj=$5, privacy_email=$6 WHERE id=$1",
-      [tenantId, input.name, input.whatsapp, input.legalName, input.cnpj, input.privacyEmail]);
+    await this.pool.query("UPDATE tenants SET name=$2, whatsapp=$3, legal_name=$4, cnpj=$5, privacy_email=$6, notify_emails=$7 WHERE id=$1",
+      [tenantId, input.name, input.whatsapp, input.legalName, input.cnpj, input.privacyEmail, input.notifyEmails.length ? input.notifyEmails : null]);
+  }
+  async ownerEmails(tenantId: string): Promise<string[]> {
+    const r = await this.pool.query("SELECT email FROM tenant_members WHERE tenant_id=$1 AND role='owner' ORDER BY created_at, email", [tenantId]);
+    return r.rows.map((row) => row.email as string);
+  }
+  async isMemberAnywhere(email: string): Promise<boolean> {
+    const r = await this.pool.query("SELECT 1 FROM tenant_members WHERE email=$1 LIMIT 1", [email]);
+    return (r.rowCount ?? 0) > 0;
+  }
+  async createPasswordReset(tokenHash: string, email: string, minutes: number): Promise<void> {
+    await this.pool.query("INSERT INTO password_resets(token_hash,email,expires_at) VALUES($1,$2,now() + make_interval(mins => $3))", [tokenHash, email, minutes]);
+  }
+  /** The e-mail of a reset link that is still valid (not used, not expired). */
+  async findPasswordReset(tokenHash: string): Promise<string | undefined> {
+    const r = await this.pool.query("SELECT email FROM password_resets WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now()", [tokenHash]);
+    return r.rows[0]?.email;
+  }
+  /** Marks the link used, and any other open link of the same e-mail with it. False if it was already used. */
+  async usePasswordReset(tokenHash: string): Promise<boolean> {
+    const r = await this.pool.query("UPDATE password_resets SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() RETURNING email", [tokenHash]);
+    if (!r.rowCount) return false;
+    await this.pool.query("UPDATE password_resets SET used_at=now() WHERE email=$1 AND used_at IS NULL", [r.rows[0].email]);
+    return true;
   }
   async ensureMember(tenantId: string, email: string, role: Membership["role"]): Promise<void> {
     await this.pool.query("INSERT INTO tenant_members(tenant_id,email,role) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [tenantId, email, role]);
@@ -151,6 +179,7 @@ export class PostgresStore implements AuditRepository {
   async pruneAccessRecords(): Promise<{ sessions: number; rateLimits: number }> {
     const sessions = await this.pool.query("DELETE FROM customer_sessions WHERE expires_at < now() - interval '1 day'");
     const limits = await this.pool.query("DELETE FROM rate_limits WHERE window_start < now() - interval '2 days'");
+    await this.pool.query("DELETE FROM password_resets WHERE expires_at < now() - interval '1 day'");
     return { sessions: sessions.rowCount ?? 0, rateLimits: limits.rowCount ?? 0 };
   }
 
@@ -158,14 +187,19 @@ export class PostgresStore implements AuditRepository {
     const result = await this.pool.query("SELECT box FROM storage_boxes WHERE tenant_id=$1 ORDER BY box_id", [tenantId]);
     return result.rows.map((row) => row.box as StorageBox);
   }
-  async saveBoxes(tenantId: string, boxes: StorageBox[]): Promise<void> {
+  async getPricedBoxes(tenantId: string): Promise<PricedBox[]> {
+    const result = await this.pool.query("SELECT box, monthly_price FROM storage_boxes WHERE tenant_id=$1 ORDER BY box_id", [tenantId]);
+    return result.rows.map((row) => ({ ...(row.box as StorageBox), monthlyPrice: row.monthly_price === null ? null : Number(row.monthly_price) }));
+  }
+  /** Replaces the catalog. The price goes to its own column, so it never reaches an estimate. */
+  async saveBoxes(tenantId: string, boxes: Array<StorageBox & { monthlyPrice?: number | null }>): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       await client.query("DELETE FROM storage_boxes WHERE tenant_id=$1", [tenantId]);
-      for (const box of boxes) await client.query(
-        "INSERT INTO storage_boxes(tenant_id,box_id,box) VALUES($1,$2,$3::jsonb)",
-        [tenantId, box.id, JSON.stringify(box)],
+      for (const { monthlyPrice, ...box } of boxes) await client.query(
+        "INSERT INTO storage_boxes(tenant_id,box_id,box,monthly_price) VALUES($1,$2,$3::jsonb,$4)",
+        [tenantId, box.id, JSON.stringify(box), monthlyPrice ?? null],
       );
       await client.query("COMMIT");
     } catch (error) {

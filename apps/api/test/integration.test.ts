@@ -525,7 +525,7 @@ test("owners delete a quote: contact data and old photos go, recent photos back 
 
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {
   const result = await db.query("SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname");
-  assert.equal(result.rows.length, 9);
+  assert.equal(result.rows.length, 10);
   for (const row of result.rows) assert.equal(row.relrowsecurity, true, row.relname);
 });
 
@@ -538,4 +538,105 @@ test("the cron cleanup also removes expired customer sessions and old rate-limit
   assert.ok(body.deleted >= 4);
   assert.equal(body.failed, 0);
   assert.ok(body.sessions >= 3);
+});
+
+/** E-mails the API sent to Resend while `run` ran; nothing leaves the machine. */
+async function withResend<T>(run: (sent: Array<Record<string, any>>) => Promise<T>): Promise<T> {
+  const sent: Array<Record<string, any>> = [];
+  const realFetch = globalThis.fetch;
+  Object.assign(process.env, { RESEND_API_KEY: "re_test_key", EMAIL_FROM: "Boxly <avisos@boxly.test>", PUBLIC_APP_URL: "https://boxly.test" });
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (!url.startsWith("https://api.resend.com/")) return realFetch(input, init);
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer re_test_key");
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ id: "email-" + sent.length }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try { return await run(sent); }
+  finally {
+    globalThis.fetch = realFetch;
+    for (const name of ["RESEND_API_KEY", "EMAIL_FROM", "PUBLIC_APP_URL"]) delete process.env[name];
+  }
+}
+
+test("box prices: only the team sees them; estimates and the public page never carry them", { skip }, async () => {
+  const owner = quoteOwner || cookiesOf(await login(OWNER, PASSWORD, "10.0.6.1"));
+  const current = (await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } })).json();
+  assert.ok(current.every((box: { monthlyPrice: unknown }) => box.monthlyPrice === null));
+  const priced = current.map((box: Record<string, unknown>, i: number) => ({ ...box, monthlyPrice: i === 0 ? 349.9 : null, extra: "não guardar" }));
+  const bad = await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: { cookie: owner }, payload: { boxes: priced.map((b: object) => ({ ...b, monthlyPrice: -1 })) } });
+  assert.equal(bad.statusCode, 400);
+  const saved = await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: { cookie: owner }, payload: { boxes: priced } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(saved.json().boxes[0].monthlyPrice, 349.9);
+  assert.equal(saved.json().boxes[0].extra, undefined);
+  const stored = await db.query("SELECT box FROM storage_boxes WHERE tenant_id='demo-tenant'");
+  assert.ok(stored.rows.every((row) => !("monthlyPrice" in row.box) && !("extra" in row.box)));
+
+  const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {}, remoteAddress: "10.0.6.2" }));
+  const { estimate: created } = await estimate("/api/public/v1", customer);
+  assert.equal(created.statusCode, 201, created.body);
+  assert.doesNotMatch(created.body, /monthlyPrice|349/);
+  // Back to no prices.
+  await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: { cookie: owner }, payload: { boxes: current } });
+});
+
+test("quote notice by e-mail: owners by default, or the list set in Operação; never shown to customers", { skip }, async () => {
+  const owner = quoteOwner || cookiesOf(await login(OWNER, PASSWORD, "10.0.6.3"));
+  const requestQuote = async (address: string) => {
+    const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: {}, remoteAddress: address }));
+    const { estimate: created } = await estimate("/api/public/v1", customer);
+    const id = created.json().estimateId;
+    await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items: created.json().items } });
+    const response = await app.inject({ method: "POST", url: `/api/public/v1/estimates/${id}/quote`, headers: { cookie: customer }, payload: { name: "Carla", whatsapp: "11 91234-5678", contactConsent: true }, remoteAddress: address });
+    assert.equal(response.statusCode, 201, response.body);
+    return { code: response.json().code as string, customer };
+  };
+  await withResend(async (sent) => {
+    const first = await requestQuote("10.0.6.4");
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0]!.to.sort(), [OWNER, SECOND_OWNER].sort());
+    assert.match(sent[0]!.subject, new RegExp(first.code));
+    assert.match(sent[0]!.text, /Carla[\s\S]*\+5511912345678[\s\S]*https:\/\/boxly\.test\/equipe\/\?cotacao=BX-/);
+
+    const invalid = await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", notifyEmails: "a@b.co, nao-e-email" } });
+    assert.equal(invalid.json().error, "invalid_notify_emails");
+    const saved = await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", notifyEmails: "Vendas@Boxly.test; atendimento@boxly.test" } });
+    assert.deepEqual(saved.json().notifyEmails, ["vendas@boxly.test", "atendimento@boxly.test"]);
+    const second = await requestQuote("10.0.6.5");
+    assert.deepEqual(sent[1]!.to, ["vendas@boxly.test", "atendimento@boxly.test"]);
+    const session = await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { cookie: second.customer }, payload: {} });
+    assert.equal(session.json().tenant.notifyEmails, undefined);
+    assert.doesNotMatch(session.body, /vendas@/);
+  });
+  await app.inject({ method: "PUT", url: "/api/v1/tenant", headers: { cookie: owner }, payload: { name: "Operação de demonstração", notifyEmails: "" } });
+});
+
+test("forgotten password: a link by e-mail that works once; unknown e-mails get the same answer", { skip }, async () => {
+  // The local test login keeps a password per account once it has signed in.
+  assert.equal((await login(OTHER, PASSWORD, "10.0.7.1")).statusCode, 200);
+  await withResend(async (sent) => {
+    const forgot = (email: string) => app.inject({ method: "POST", url: "/api/v1/auth/forgot", payload: { email }, remoteAddress: "10.0.7.2" });
+    const unknown = await forgot("ninguem@boxly.test");
+    const known = await forgot(OTHER.toUpperCase());
+    assert.equal(unknown.statusCode, 200);
+    assert.deepEqual(unknown.json(), known.json());
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0]!.to, [OTHER]);
+    const token = new URL(/https:\/\/boxly\.test\/equipe\/\?redefinir=\S+/.exec(sent[0]!.text)![0]).searchParams.get("redefinir")!;
+    const stored = await db.query("SELECT token_hash FROM password_resets WHERE email=$1", [OTHER]);
+    assert.notEqual(stored.rows[0].token_hash, token);
+
+    assert.deepEqual((await app.inject({ method: "POST", url: "/api/v1/auth/reset/check", payload: { token } })).json(), { email: OTHER });
+    const weak = await app.inject({ method: "POST", url: "/api/v1/auth/reset", payload: { token, newPassword: "curta" } });
+    assert.equal(weak.json().error, "weak_password");
+    const done = await app.inject({ method: "POST", url: "/api/v1/auth/reset", payload: { token, newPassword: "nova-senha-123" } });
+    assert.equal(done.statusCode, 200, done.body);
+    assert.equal(done.json().user.email, OTHER);
+    assert.equal((await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: cookiesOf(done) } })).statusCode, 200);
+    const reused = await app.inject({ method: "POST", url: "/api/v1/auth/reset", payload: { token, newPassword: "outra-senha-456" } });
+    assert.equal(reused.statusCode, 410);
+    assert.equal((await login(OTHER, PASSWORD, "10.0.7.3")).statusCode, 401);
+    assert.equal((await login(OTHER, "nova-senha-123", "10.0.7.3")).statusCode, 200);
+  });
 });

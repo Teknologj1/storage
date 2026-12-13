@@ -8,6 +8,13 @@ let estimates: any[] = [];
 let tenantId = "";
 /** Box measures without forced decimals: 1,5 · 2 · 2,5. */
 const meters = (value: number) => Number(value).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+/** Monthly price of a box: "R$ 349,90/mês". */
+const brl = (value: number) => Number(value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) + "/mês";
+/** Price of a box in today's catalog (prices are never stored in estimates); "" when it has none. */
+function boxPriceRow(box: { id: string } | undefined): string {
+  const price = box ? boxes.find((b) => b.id === box.id)?.monthlyPrice : null;
+  return typeof price === "number" ? '<dt>Preço</dt><dd>' + brl(price) + ' <span class="muted">(catálogo atual)</span></dd>' : "";
+}
 
 class ApiError extends Error {
   constructor(readonly status: number, readonly code: string | undefined, message: string) { super(message); }
@@ -51,7 +58,8 @@ document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventL
 
 function renderBoxes(): void {
   $("#boxCount").textContent = String(boxes.filter((b) => b.available).length);
-  $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span></td><td>' +
+  $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span>' +
+    (typeof b.monthlyPrice === "number" ? '<span class="boxprice">' + brl(b.monthlyPrice) + '</span>' : '<span class="boxprice none">Sem preço</span>') + '</td><td>' +
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
     ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
     (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
@@ -146,7 +154,7 @@ async function openEstimate(id: string): Promise<void> {
     '<button class="btn light" type="button" id="closeEstimate">Fechar</button></div></div>' +
     '<div class="qgrid"><div><h3>Resultado</h3><dl class="kv"><dt>Situação</dt><dd>' + esc(statusLabel(e.status)) + '</dd><dt>Área dos itens</dt><dd>' + formatNumber(e.estimatedFloorAreaM2) +
     ' m²</dd><dt>Volume</dt><dd>' + formatNumber(e.totalVolumeM3) + ' m³</dd>' +
-    (box ? '<dt>Box</dt><dd>' + formatNumber(boxFloorAreaM2(box), 1) + ' m² · ' + formatNumber(boxVolumeM3(box), 1) + ' m³ · ocupa cerca de ' + used + '% do piso</dd>' : "") +
+    (box ? '<dt>Box</dt><dd>' + formatNumber(boxFloorAreaM2(box), 1) + ' m² · ' + formatNumber(boxVolumeM3(box), 1) + ' m³ · ocupa cerca de ' + used + '% do piso</dd>' : "") + boxPriceRow(box) +
     (e.quote ? '<dt>Cotação</dt><dd>' + esc(e.quote.code) + ' · ' + esc(QUOTE_STATUS[e.quote.status] ?? e.quote.status) + '</dd>' : "") + '</dl>' +
     (e.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") +
     '<h3 style="margin-top:18px">Fotos</h3><div id="estimatePhotos"><p class="muted">Carregando fotos...</p></div></div>' +
@@ -199,6 +207,7 @@ function startBoxEdit(id: string): void {
   const set = (name: string, value: string | number) => { (form.elements.namedItem(name) as HTMLInputElement).value = String(value); };
   set("id", box.id); set("label", box.label); set("length", box.usableLengthM); set("width", box.usableWidthM);
   set("height", box.usableHeightM); set("doorWidth", box.doorWidthM); set("doorHeight", box.doorHeightM);
+  set("price", typeof box.monthlyPrice === "number" ? box.monthlyPrice : "");
   (form.elements.namedItem("id") as HTMLInputElement).readOnly = true;
   form.closest(".card")!.querySelector("h2")!.textContent = "Editar " + box.label;
   $("#boxSubmit").textContent = "Salvar alterações";
@@ -227,6 +236,7 @@ $("#boxForm").addEventListener("submit", async (event) => {
     usableLengthM: Number(data.get("length")), usableWidthM: Number(data.get("width")),
     usableHeightM: Number(data.get("height")), doorWidthM: Number(data.get("doorWidth")),
     doorHeightM: Number(data.get("doorHeight")), available: true,
+    monthlyPrice: Number(data.get("price")) > 0 ? Math.round(Number(data.get("price")) * 100) / 100 : null,
   };
   if (editingBoxId) {
     const previous = boxes.find((b) => b.id === editingBoxId);
@@ -264,8 +274,79 @@ function showLogin(message?: string): void {
   error.hidden = !message;
   error.textContent = message ?? "";
   document.title = "Área da equipe · Boxly";
+  showLoginCard("#loginForm");
   ($("#loginEmail") as HTMLInputElement).focus();
 }
+/** The login page shows one card at a time: Entrar, Esqueci minha senha or Criar nova senha. */
+function showLoginCard(id: "#loginForm" | "#forgotForm" | "#resetForm"): void {
+  for (const card of ["#loginForm", "#forgotForm", "#resetForm"]) $(card).hidden = card !== id;
+}
+$("#forgotOpen").addEventListener("click", () => {
+  ($("#forgotEmail") as HTMLInputElement).value = ($("#loginEmail") as HTMLInputElement).value;
+  $("#forgotMsg").hidden = true;
+  showLoginCard("#forgotForm");
+  ($("#forgotEmail") as HTMLInputElement).focus();
+});
+document.querySelectorAll<HTMLButtonElement>("[data-back-login]").forEach((button) => button.addEventListener("click", () => {
+  if (location.search.includes("redefinir=")) history.replaceState(null, "", location.pathname);
+  showLoginCard("#loginForm");
+  ($("#loginEmail") as HTMLInputElement).focus();
+}));
+function loginCardMessage(selector: string, text: string, kind: "error" | "ready" | "" = ""): void {
+  const box = $(selector);
+  box.className = "callout" + (kind ? " " + kind : "");
+  box.textContent = text;
+  box.hidden = !text;
+}
+$("#forgotForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = (event.currentTarget as HTMLFormElement).querySelector("button[type=submit]") as HTMLButtonElement;
+  const email = ($("#forgotEmail") as HTMLInputElement).value.trim();
+  if (!email) { loginCardMessage("#forgotMsg", "Informe o e-mail da sua conta.", "error"); return; }
+  button.disabled = true;
+  try {
+    const answer = await api("/v1/auth/forgot", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }) });
+    loginCardMessage("#forgotMsg", answer.message, "ready");
+  } catch (error) {
+    loginCardMessage("#forgotMsg", error instanceof Error ? error.message : "Não foi possível enviar o link.", "error");
+  } finally { button.disabled = false; }
+});
+/** Token of the reset link (/equipe/?redefinir=...), kept only while the form is open. */
+let resetToken = "";
+async function openReset(token: string): Promise<void> {
+  resetToken = token;
+  document.body.classList.add("signed-out");
+  showLoginCard("#resetForm");
+  loginCardMessage("#resetMsg", "", "error");
+  try {
+    const { email } = await api("/v1/auth/reset/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
+    $("#resetWho").textContent = "Escolha uma senha nova para " + email + ".";
+    ($("#resetPassword") as HTMLInputElement).focus();
+  } catch (error) {
+    history.replaceState(null, "", location.pathname);
+    showLoginCard("#forgotForm");
+    loginCardMessage("#forgotMsg", error instanceof Error ? error.message : "Este link não vale mais.", "error");
+  }
+}
+$("#resetForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const button = form.querySelector("button[type=submit]") as HTMLButtonElement;
+  const newPassword = ($("#resetPassword") as HTMLInputElement).value;
+  if (newPassword !== ($("#resetConfirm") as HTMLInputElement).value) { loginCardMessage("#resetMsg", "As duas senhas não são iguais.", "error"); return; }
+  button.disabled = true;
+  try {
+    const session = await api("/v1/auth/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: resetToken, newPassword }) });
+    resetToken = "";
+    form.reset();
+    history.replaceState(null, "", location.pathname);
+    if (!session.user) { showLogin("Senha alterada. Entre com a nova senha."); return; }
+    applySession(session);
+    await loadData();
+  } catch (error) {
+    loginCardMessage("#resetMsg", error instanceof Error ? error.message : "Não foi possível salvar a nova senha.", "error");
+  } finally { button.disabled = false; }
+});
 function applySession(session: SessionInfo): void {
   current = session;
   tenantId = session.tenant.id;
@@ -374,6 +455,7 @@ async function loadData(): Promise<void> {
       : "Modo atual: o fluxo aceita fotos, mas o adaptador de visão ainda devolve inventário demonstrativo. Nenhuma foto é enviada para um sistema externo.";
     void loadQuotes();
     void loadTenantInfo();
+    void openLinkedQuote();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
     showConnectionStatus(undefined, await diagnose(error));
@@ -531,7 +613,7 @@ function phone(digits: string): string {
 }
 let quotes: any[] = [];
 let tenantInfo: {
-  name: string; whatsapp: string | null; legalName: string | null; cnpj: string | null; privacyEmail: string | null;
+  name: string; whatsapp: string | null; legalName: string | null; cnpj: string | null; privacyEmail: string | null; notifyEmails?: string[];
 } | undefined;
 
 function showNewQuotes(count: number): void {
@@ -579,6 +661,19 @@ $("#quoteStatus").addEventListener("change", () => void loadQuotes());
 // New requests show up in the menu while the panel stays open.
 setInterval(() => { if (tenantId && current && !document.body.classList.contains("must-change") && document.visibilityState === "visible") void loadQuotes(); }, 60_000);
 
+/** /equipe/?cotacao=BX-XXXX (link of the e-mail notice): opens that quote once signed in. */
+async function openLinkedQuote(): Promise<void> {
+  const code = new URLSearchParams(location.search).get("cotacao")?.trim().toUpperCase();
+  if (!code) return;
+  history.replaceState(null, "", location.pathname);
+  go("quotes");
+  try {
+    const data = await api("/v1/quotes?q=" + encodeURIComponent(code));
+    const found = data.quotes.find((q: any) => q.code === code);
+    if (found) await openQuote(found.id);
+    else formMessage("#quotesMsg", "A cotação " + code + " não foi encontrada nesta operação.");
+  } catch (error) { handleFailure(error, "Não foi possível abrir a cotação."); }
+}
 async function openQuote(id: string): Promise<void> {
   formMessage("#quotesMsg", "");
   const detail = $("#quoteDetail");
@@ -611,7 +706,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     '<button class="btn light" type="button" id="quoteEstimate">Ver estimativa</button><button class="btn danger owner-only" type="button" id="deleteQuote">Excluir</button><button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
     '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv"><dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
     '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
-    formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd></dl>' +
+    formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd>' + boxPriceRow(box) + '</dl>' +
     // Notes the customer saw with the result, such as how to store the items to fit this box.
     (estimate?.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") +
     '<form class="qform" id="quoteForm"><label class="muted" for="qStatus">Situação</label><select id="qStatus">' +
@@ -685,7 +780,7 @@ function showWhatsappNote(): void {
     note.append("Peça a um dono para cadastrar em Operação.");
   }
 }
-const OPERATION_FIELDS = ["#opName", "#opWhatsapp", "#opLegalName", "#opCnpj", "#opPrivacyEmail"];
+const OPERATION_FIELDS = ["#opName", "#opWhatsapp", "#opLegalName", "#opCnpj", "#opPrivacyEmail", "#opNotify"];
 // Fills the form from tenantInfo, but never over a field the owner has already started editing:
 // the refresh below can arrive after they began typing.
 function fillOperation(): void {
@@ -696,6 +791,7 @@ function fillOperation(): void {
     ["#opLegalName", tenantInfo.legalName ?? ""],
     ["#opCnpj", tenantInfo.cnpj ?? ""],
     ["#opPrivacyEmail", tenantInfo.privacyEmail ?? ""],
+    ["#opNotify", (tenantInfo.notifyEmails ?? []).join(", ")],
   ];
   for (const [selector, value] of values) {
     const input = $(selector) as HTMLInputElement;
@@ -726,6 +822,7 @@ $("#operationForm").addEventListener("submit", async (event) => {
         name: ($("#opName") as HTMLInputElement).value, whatsapp: ($("#opWhatsapp") as HTMLInputElement).value,
         legalName: ($("#opLegalName") as HTMLInputElement).value, cnpj: ($("#opCnpj") as HTMLInputElement).value,
         privacyEmail: ($("#opPrivacyEmail") as HTMLInputElement).value,
+        notifyEmails: ($("#opNotify") as HTMLInputElement).value,
       }),
     });
     clearOperationEdits();
@@ -742,6 +839,9 @@ $("#operationForm").addEventListener("submit", async (event) => {
 });
 
 async function init(): Promise<void> {
+  const params = new URLSearchParams(location.search);
+  const token = params.get("redefinir");
+  if (token) { await openReset(token); return; }
   try {
     const session = await api("/v1/auth/session");
     applySession(session);

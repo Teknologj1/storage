@@ -73,6 +73,48 @@ paths:
       security: []
       responses:
         "200": { description: Cookies removidos }
+  /v1/auth/forgot:
+    post:
+      summary: Esqueci minha senha (envia um link por e-mail pelo Resend)
+      description: A resposta é a mesma para e-mails com e sem conta. Limite de 3 pedidos por e-mail e 10 por endereço por hora.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [email], properties: { email: { type: string, format: email } } }
+      responses:
+        "200": { description: "`{status: sent, message}`" }
+        "400": { description: "`invalid_email`" }
+        "429": { description: Muitos pedidos }
+        "503": { description: "`password_reset_unavailable`: RESEND_API_KEY ou EMAIL_FROM ausentes" }
+  /v1/auth/reset/check:
+    post:
+      summary: Confere se o link de nova senha ainda vale
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [token], properties: { token: { type: string } } }
+      responses:
+        "200": { description: "`{email}` da conta" }
+        "410": { description: "`reset_link_invalid`: expirou (1 hora) ou já foi usado" }
+  /v1/auth/reset:
+    post:
+      summary: Define a nova senha pelo link do e-mail e entra no painel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        "200": { description: "Sessão aberta (cookies HttpOnly), como no login" }
+        "400": { description: "`weak_password`" }
+        "410": { description: "`reset_link_invalid`" }
   /v1/auth/password:
     post:
       summary: Trocar a própria senha (Minha conta)
@@ -201,7 +243,13 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
       responses:
-        "200": { description: Catálogo próprio }
+        "200":
+          description: "Catálogo próprio, com o preço mensal de cada box (só para a equipe)"
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PricedBox" }
         "401": { description: Sem sessão }
     put:
       summary: Substituir catálogo da operação
@@ -218,9 +266,9 @@ paths:
                 tenantId: { type: string, description: "Opcional; se informado, precisa ser uma operação do usuário" }
                 boxes:
                   type: array
-                  items: { $ref: "#/components/schemas/StorageBox" }
+                  items: { $ref: "#/components/schemas/PricedBox" }
       responses:
-        "200": { description: Catálogo salvo }
+        "200": { description: "Catálogo salvo; campos desconhecidos de um box são descartados" }
         "400": { description: Catálogo inválido }
         "403": { description: Operação de outro tenant }
   /v1/estimates:
@@ -523,6 +571,11 @@ paths:
                 legalName: { type: [string, "null"], maxLength: 120, description: Razão social }
                 cnpj: { type: [string, "null"], description: "Numérico ou alfanumérico (formato da Receita desde julho de 2026), com ou sem pontuação; conferido pelos dígitos verificadores e salvo como 00.000.000/0000-00" }
                 privacyEmail: { type: [string, "null"], format: email, maxLength: 120, description: E-mail para pedidos sobre dados pessoais }
+                notifyEmails:
+                  description: "Até 5 e-mails que recebem o aviso de cotação nova (texto separado por vírgula ou lista). Vazio: os donos."
+                  oneOf:
+                    - { type: string, maxLength: 800 }
+                    - { type: array, maxItems: 5, items: { type: string, format: email } }
       responses:
         "200":
           description: Operação atualizada
@@ -656,6 +709,13 @@ components:
         doorWidthM: { type: number, exclusiveMinimum: 0 }
         doorHeightM: { type: number, exclusiveMinimum: 0 }
         available: { type: boolean }
+    PricedBox:
+      description: Box do catálogo como a equipe vê. O preço fica fora das estimativas e da página pública.
+      allOf:
+        - $ref: "#/components/schemas/StorageBox"
+        - type: object
+          properties:
+            monthlyPrice: { type: [number, "null"], exclusiveMinimum: 0, maximum: 1000000, description: Preço mensal em reais }
     DetectedItem:
       type: object
       required: [category, quantity, dimensionsM, confidence, stackable, evidence]

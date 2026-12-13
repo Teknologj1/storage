@@ -23,6 +23,25 @@
 - Banco e armazenamento são preparados na primeira requisição que precisa deles. Um erro de configuração não derruba a função; ele aparece em `/api/readyz` e na faixa de status do portal.
 - Para reproduzir o build da Vercel localmente: `npx vercel build` (com o projeto vinculado) gera `.vercel/output/services/api`.
 
+## E-mails (Resend)
+
+A API envia o aviso de cotação nova e o link de recuperação de senha pelo [Resend](https://resend.com), com `fetch` para `https://api.resend.com/emails` (sem SDK).
+
+| Variável | Uso |
+| --- | --- |
+| `RESEND_API_KEY` | Chave com permissão de envio. |
+| `EMAIL_FROM` | Remetente num domínio verificado no Resend, por exemplo `Boxly <avisos@seudominio.com.br>`. |
+| `PUBLIC_APP_URL` | Origem usada nos links dos e-mails. Sem ela, a API usa `VERCEL_PROJECT_PRODUCTION_URL`. Nunca usa o cabeçalho `Host` da requisição, que pode ser forjado para desviar o link de senha. |
+
+- Sem as duas primeiras, nada é enviado; `/api/v1/auth/forgot` responde 503 na Vercel. Em desenvolvimento local, o link de nova senha vai só para o log da API.
+- Uma falha no envio não derruba o pedido de cotação: o pedido já está no painel e a falha vai para o log.
+- Destinatários do aviso: os e-mails de **Operação → Avisos de cotação** (até 5) ou, em branco, os donos da operação. A página pública nunca recebe essa lista.
+- Recuperação de senha: só o hash do token fica em `password_resets`; o link vale 1 hora e uma vez. A resposta é a mesma para e-mails com e sem conta. Limites: 3 pedidos por e-mail e 10 por endereço a cada hora.
+
+## Preço dos boxes
+
+O preço mensal fica na coluna `storage_boxes.monthly_price`, fora do JSON do box. Por isso ele nunca entra no resultado de uma estimativa nem na página do cliente. `GET /api/v1/boxes` (equipe) devolve `monthlyPrice`.
+
 ## IA de visão
 
 A análise das fotos usa um destes provedores, escolhido em `VISION_PROVIDER`:
