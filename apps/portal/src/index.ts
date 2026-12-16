@@ -309,7 +309,8 @@ class SpaceEstimatorElement extends HTMLElement {
     try {
       const response = await fetch(this.api("/v1/estimates"), {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ tenantId: this.getAttribute("tenant-id"), consentAccepted: true, photos }),
+        // unit-id: the unit (matriz or filial) whose catalog the team estimates against; customers' sessions already carry theirs.
+        body: JSON.stringify({ tenantId: this.getAttribute("tenant-id"), ...(this.getAttribute("unit-id") ? { unitId: this.getAttribute("unit-id") } : {}), consentAccepted: true, photos }),
       });
       status = response.status;
       data = await readJson(response);

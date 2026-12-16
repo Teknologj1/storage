@@ -95,7 +95,7 @@ test("operator login: wrong password is refused; the session lives in HttpOnly c
 
   const ok = await login(OWNER);
   assert.equal(ok.statusCode, 200, ok.body);
-  assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner", customerPath: "/estimar/" });
+  assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner", unitId: null, customerPath: "/estimar/" });
   const setCookie = ([] as string[]).concat(ok.headers["set-cookie"] ?? []);
   assert.equal(setCookie.length, 2);
   for (const cookie of setCookie) assert.match(cookie, /; Path=\/api; Max-Age=\d+; HttpOnly; SameSite=Lax/);
@@ -525,7 +525,7 @@ test("owners delete a quote: contact data and old photos go, recent photos back 
 
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {
   const result = await db.query("SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname");
-  assert.equal(result.rows.length, 10);
+  assert.equal(result.rows.length, 11);
   for (const row of result.rows) assert.equal(row.relrowsecurity, true, row.relname);
 });
 
@@ -639,4 +639,142 @@ test("forgotten password: a link by e-mail that works once; unknown e-mails get 
     assert.equal((await login(OTHER, PASSWORD, "10.0.7.3")).statusCode, 401);
     assert.equal((await login(OTHER, "nova-senha-123", "10.0.7.3")).statusCode, 200);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Companies (tenants) and units (matriz and filiais)
+const REDE = "rede-guarda-tudo";
+const REDE_OWNER = "dono@rede.test";
+const REDE_OPERATOR = "op@rede.test";
+const jsonHeaders = (cookie: string) => ({ cookie, "content-type": "application/json" });
+/** Signs in with a temporary password and chooses a permanent one; returns the session cookie. */
+async function firstLogin(email: string, temporary: string, ip: string): Promise<string> {
+  const first = await login(email, temporary, ip);
+  assert.equal(first.statusCode, 200, first.body);
+  const changed = await app.inject({ method: "POST", url: "/api/v1/auth/password", headers: jsonHeaders(cookiesOf(first)), payload: { currentPassword: temporary, newPassword: "Senha-forte-123" } });
+  assert.equal(changed.statusCode, 200, changed.body);
+  return cookiesOf(changed, cookiesOf(first));
+}
+
+test("platform admin creates a company with its first owner; nobody else can", { skip }, async () => {
+  // The earlier tests used up the login limit of these e-mails.
+  await db.query("DELETE FROM rate_limits");
+  const admin = cookiesOf(await login(OWNER, PASSWORD, "10.0.8.1"));
+  const session = await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: admin } });
+  assert.equal(session.json().user.platformAdmin, true);
+  const other = cookiesOf(await login(OTHER, "nova-senha-123", "10.0.8.2"));
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: other } })).json().error, "platform_admin_required");
+
+  const bad = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede", ownerEmail: "sem-arroba" } });
+  assert.equal(bad.json().error, "invalid_email");
+  const created = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede Guarda Tudo", ownerEmail: " Dono@Rede.test " } });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.deepEqual(created.json().tenant, { id: REDE, name: "Rede Guarda Tudo", customerPath: "/estimar/?empresa=" + REDE });
+  assert.equal(created.json().owner.account, "created");
+  const again = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede Guarda Tudo", ownerEmail: "x@rede.test" } });
+  assert.equal(again.json().error, "tenant_exists");
+
+  const list = await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: admin } });
+  const rede = list.json().tenants.find((t: { id: string }) => t.id === REDE);
+  assert.deepEqual({ owners: rede.owners, units: rede.units, members: rede.members }, { owners: [REDE_OWNER], units: 1, members: 1 });
+
+  const redeOwner = await firstLogin(REDE_OWNER, created.json().owner.temporaryPassword, "10.0.8.3");
+  const ownSession = (await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: redeOwner } })).json();
+  assert.deepEqual([ownSession.tenant.id, ownSession.tenant.role, ownSession.user.platformAdmin], [REDE, "owner", false]);
+  // The new company starts with the sample catalog in its matriz, and sees nothing of the others.
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: redeOwner } })).json().length, 3);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: redeOwner } })).json().length, 0);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: redeOwner } })).json().quotes.length, 0);
+});
+
+test("units: a filial operator sees only their unit; a size with no box free is skipped; each unit has its link", { skip }, async () => {
+  const owner = cookiesOf(await login(REDE_OWNER, "Senha-forte-123", "10.0.9.1"));
+  const addUnit = (name: string, whatsapp?: string) => app.inject({ method: "POST", url: "/api/v1/units", headers: jsonHeaders(owner), payload: { name, ...(whatsapp ? { whatsapp } : {}) } });
+  const centro = await addUnit("Filial Centro", "(11) 98888-7777");
+  assert.equal(centro.statusCode, 201, centro.body);
+  assert.deepEqual(centro.json(), {
+    id: "filial-centro", name: "Filial Centro", kind: "filial", whatsapp: "5511988887777",
+    customerPath: `/estimar/?empresa=${REDE}&unidade=filial-centro`,
+  });
+  const twin = await addUnit("Filial Centro");
+  assert.equal(twin.json().id, "filial-centro-2");
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/units/filial-centro-2", headers: { cookie: owner } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/units/matriz", headers: { cookie: owner } })).json().error, "main_unit");
+  assert.equal((await addUnit("Filial", "123")).json().error, "invalid_whatsapp");
+
+  // Team by unit: the operator of a filial.
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/team", headers: jsonHeaders(owner), payload: { email: REDE_OPERATOR, unitId: "nao-existe" } })).json().error, "invalid_unit");
+  const added = await app.inject({ method: "POST", url: "/api/v1/team", headers: jsonHeaders(owner), payload: { email: REDE_OPERATOR, role: "operator", unitId: "filial-centro" } });
+  assert.equal(added.statusCode, 201, added.body);
+  assert.equal(added.json().member.unitId, "filial-centro");
+  const operatorCookie = await firstLogin(REDE_OPERATOR, added.json().temporaryPassword, "10.0.9.2");
+  const opSession = (await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: operatorCookie } })).json();
+  assert.equal(opSession.tenant.unitId, "filial-centro");
+  assert.equal(opSession.tenant.customerPath, `/estimar/?empresa=${REDE}&unidade=filial-centro`);
+  const opUnits = (await app.inject({ method: "GET", url: "/api/v1/units", headers: { cookie: operatorCookie } })).json();
+  assert.deepEqual(opUnits.units.map((u: { id: string }) => u.id), ["filial-centro"]);
+  assert.equal(opUnits.canManage, false);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes?unitId=matriz", headers: { cookie: operatorCookie } })).json().error, "unit_forbidden");
+
+  // An estimate in the matriz picks some box; with no box of that size free in the filial, the filial picks another.
+  const { estimate: inMain } = await estimate("/api/v1", owner);
+  assert.equal(inMain.statusCode, 201, inMain.body);
+  const reviewed = await app.inject({ method: "PUT", url: `/api/v1/estimates/${inMain.json().estimateId}/review`, headers: { cookie: owner }, payload: { items: inMain.json().items } });
+  const mainBox: string = reviewed.json().recommendation.box.id;
+  const filialBoxes = (await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: operatorCookie } })).json();
+  assert.equal(filialBoxes.length, 3);
+  assert.ok(filialBoxes.every((b: { freeCount: unknown }) => b.freeCount === null));
+  const saved = await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: jsonHeaders(operatorCookie), payload: {
+    unitId: "filial-centro", boxes: filialBoxes.map((b: { id: string }) => ({ ...b, freeCount: b.id === mainBox ? 0 : 4 })),
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: jsonHeaders(operatorCookie), payload: { boxes: filialBoxes.map((b: object) => ({ ...b, freeCount: 1.5 })) } })).statusCode, 400);
+  const { estimate: inFilial } = await estimate("/api/v1", operatorCookie);
+  assert.equal(inFilial.statusCode, 201, inFilial.body);
+  const filialResult = await app.inject({ method: "PUT", url: `/api/v1/estimates/${inFilial.json().estimateId}/review`, headers: { cookie: operatorCookie }, payload: { items: inFilial.json().items } });
+  assert.notEqual(filialResult.json().recommendation?.box.id, mainBox);
+  // The matriz catalog is untouched.
+  assert.ok((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } })).json().every((b: { freeCount: unknown }) => b.freeCount === null));
+
+  // Rented or vacated: the free count goes up and down, never below zero.
+  const stock = (delta: number, boxId = mainBox) => app.inject({ method: "POST", url: "/api/v1/boxes/stock", headers: jsonHeaders(operatorCookie), payload: { unitId: "filial-centro", boxId, delta } });
+  assert.equal((await stock(2)).json().freeCount, 2);
+  assert.equal((await stock(-5)).json().freeCount, 0);
+  assert.equal((await stock(1, "nao-existe")).statusCode, 404);
+  assert.equal((await stock(0)).statusCode, 400);
+
+  // History and estimates follow the unit.
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/estimates/${inMain.json().estimateId}`, headers: { cookie: operatorCookie } })).statusCode, 404);
+  const opHistory = (await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: operatorCookie } })).json();
+  assert.deepEqual(opHistory.map((e: { estimateId: string; unitId: string }) => [e.estimateId, e.unitId]), [[inFilial.json().estimateId, "filial-centro"]]);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/estimates", headers: { cookie: owner } })).json().length, 2);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/estimates?unitId=matriz", headers: { cookie: owner } })).json().length, 1);
+
+  // The customer link of the filial: its catalog, its WhatsApp, its team.
+  assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE, unitId: "nao-existe" } })).statusCode, 404);
+  const opened = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE, unitId: "filial-centro" }, remoteAddress: "10.0.9.9" });
+  assert.equal(opened.statusCode, 201, opened.body);
+  assert.deepEqual(opened.json().unit, { id: "filial-centro", name: "Filial Centro", kind: "filial" });
+  const customerCookie = cookiesOf(opened);
+  const { estimate: byCustomer } = await estimate("/api/public/v1", customerCookie);
+  assert.equal(byCustomer.statusCode, 201, byCustomer.body);
+  const customerId = byCustomer.json().estimateId;
+  await app.inject({ method: "PUT", url: `/api/public/v1/estimates/${customerId}/review`, headers: { cookie: customerCookie }, payload: { items: byCustomer.json().items } });
+  const quote = await app.inject({ method: "POST", url: `/api/public/v1/estimates/${customerId}/quote`, headers: { cookie: customerCookie }, payload: { name: "Carla", whatsapp: "(21) 97777-6666", contactConsent: true } });
+  assert.equal(quote.statusCode, 201, quote.body);
+  assert.equal(quote.json().tenantName, "Rede Guarda Tudo – Filial Centro");
+  assert.match(quote.json().whatsappUrl, /^https:\/\/wa\.me\/5511988887777\?text=/);
+  const opQuotes = (await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: operatorCookie } })).json();
+  assert.deepEqual([opQuotes.quotes.length, opQuotes.quotes[0].unitId, opQuotes.newCount], [1, "filial-centro", 1]);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes?unitId=matriz", headers: { cookie: owner } })).json().quotes.length, 0);
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/quotes/${opQuotes.quotes[0].id}`, headers: { cookie: operatorCookie } })).statusCode, 200);
+
+  // A unit in use cannot be deleted; promoting the operator to owner clears the unit.
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/units/filial-centro", headers: { cookie: owner } })).json().error, "unit_has_members");
+  const moved = await app.inject({ method: "PATCH", url: `/api/v1/team/${REDE_OPERATOR}`, headers: jsonHeaders(owner), payload: { unitId: "matriz" } });
+  assert.equal(moved.json().member.unitId, null);
+  assert.equal((await app.inject({ method: "DELETE", url: "/api/v1/units/filial-centro", headers: { cookie: owner } })).json().error, "unit_has_estimates");
+  const renamed = await app.inject({ method: "PATCH", url: "/api/v1/units/filial-centro", headers: jsonHeaders(owner), payload: { name: "Filial Centro SP", whatsapp: "" } });
+  assert.deepEqual([renamed.json().name, renamed.json().whatsapp], ["Filial Centro SP", null]);
+  assert.equal((await app.inject({ method: "PATCH", url: "/api/v1/units/filial-centro", headers: jsonHeaders(operatorCookie), payload: { name: "X" } })).statusCode, 403);
 });

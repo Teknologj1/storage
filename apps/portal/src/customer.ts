@@ -1,4 +1,5 @@
-// Public customer page: /estimar/ (main operation) or /estimar/?empresa=<operação>. No login; the API opens
+// Public customer page: /estimar/ (main operation), /estimar/?empresa=<operação> and, for a filial,
+// &unidade=<filial>. No login; the API opens
 // a session (HttpOnly cookie) that only sees the estimates created in it.
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const MAIN_OPERATION = "demo-tenant";
@@ -7,6 +8,7 @@ async function start(): Promise<void> {
   const status = $("#status");
   const params = new URLSearchParams(location.search);
   let tenantId = (params.get("empresa") ?? params.get("operacao") ?? "").trim();
+  const unitId = (params.get("unidade") ?? "").trim();
   // The main operation answers at plain /estimar/: show one address only.
   if (tenantId === MAIN_OPERATION) {
     tenantId = "";
@@ -14,12 +16,14 @@ async function start(): Promise<void> {
   }
   try {
     const response = await fetch("/api/public/v1/sessions", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(tenantId ? { tenantId } : {}),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(tenantId ? { tenantId } : {}), ...(unitId ? { unitId } : {}) }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.message ?? "Não foi possível iniciar o atendimento (HTTP " + response.status + ").");
-    $("#tenantName").textContent = data.tenant.name;
-    document.title = "Estimar espaço · " + data.tenant.name + " · Boxly";
+    // A filial shows its name with the company's.
+    const shownName = data.unit?.kind === "filial" ? data.tenant.name + " – " + data.unit.name : data.tenant.name;
+    $("#tenantName").textContent = shownName;
+    document.title = "Estimar espaço · " + shownName + " · Boxly";
     const estimator = document.querySelector("space-estimator")!;
     estimator.setAttribute("tenant-id", data.tenant.id);
     // Another operation's page links to that operation's privacy policy.
