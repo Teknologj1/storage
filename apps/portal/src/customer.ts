@@ -19,6 +19,22 @@ async function start(): Promise<void> {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(tenantId ? { tenantId } : {}), ...(unitId ? { unitId } : {}) }),
     });
     const data = await response.json().catch(() => ({}));
+    if (data.error === "tenant_suspended" && data.tenant) {
+      // Online service paused by the company: its name and WhatsApp still help the customer.
+      $("#tenantName").textContent = data.tenant.name;
+      status.className = "callout error";
+      status.textContent = data.message;
+      const digits = String(data.tenant.whatsapp ?? "").replace(/\D/g, "");
+      if (digits) {
+        const link = document.createElement("a");
+        link.href = "https://wa.me/" + digits;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = "Falar com " + data.tenant.name + " no WhatsApp";
+        status.append(document.createElement("br"), link);
+      }
+      return;
+    }
     if (!response.ok) throw new Error(data.message ?? "Não foi possível iniciar o atendimento (HTTP " + response.status + ").");
     // A filial shows its name with the company's.
     const shownName = data.unit?.kind === "filial" ? data.tenant.name + " – " + data.unit.name : data.tenant.name;

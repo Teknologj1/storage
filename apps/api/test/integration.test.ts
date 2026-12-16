@@ -95,7 +95,8 @@ test("operator login: wrong password is refused; the session lives in HttpOnly c
 
   const ok = await login(OWNER);
   assert.equal(ok.statusCode, 200, ok.body);
-  assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner", unitId: null, customerPath: "/estimar/" });
+  assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner", unitId: null, customerPath: "/estimar/",
+    billing: { paidUntil: null, daysLeft: null, blocked: false, plan: null, planPrice: null, paymentUrl: null } });
   const setCookie = ([] as string[]).concat(ok.headers["set-cookie"] ?? []);
   assert.equal(setCookie.length, 2);
   for (const cookie of setCookie) assert.match(cookie, /; Path=\/api; Max-Age=\d+; HttpOnly; SameSite=Lax/);
@@ -669,7 +670,9 @@ test("platform admin creates a company with its first owner; nobody else can", {
   assert.equal(bad.json().error, "invalid_email");
   const created = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede Guarda Tudo", ownerEmail: " Dono@Rede.test " } });
   assert.equal(created.statusCode, 201, created.body);
-  assert.deepEqual(created.json().tenant, { id: REDE, name: "Rede Guarda Tudo", customerPath: "/estimar/?empresa=" + REDE });
+  const { billing: newBilling, ...newTenant } = created.json().tenant;
+  assert.deepEqual(newTenant, { id: REDE, name: "Rede Guarda Tudo", customerPath: "/estimar/?empresa=" + REDE });
+  assert.deepEqual(newBilling, { plan: null, planPrice: null, paymentUrl: null, paidUntil: null, daysLeft: null, blocked: false });
   assert.equal(created.json().owner.account, "created");
   const again = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede Guarda Tudo", ownerEmail: "x@rede.test" } });
   assert.equal(again.json().error, "tenant_exists");
@@ -777,4 +780,83 @@ test("units: a filial operator sees only their unit; a size with no box free is 
   const renamed = await app.inject({ method: "PATCH", url: "/api/v1/units/filial-centro", headers: jsonHeaders(owner), payload: { name: "Filial Centro SP", whatsapp: "" } });
   assert.deepEqual([renamed.json().name, renamed.json().whatsapp], ["Filial Centro SP", null]);
   assert.equal((await app.inject({ method: "PATCH", url: "/api/v1/units/filial-centro", headers: jsonHeaders(operatorCookie), payload: { name: "X" } })).statusCode, 403);
+});
+
+test("box catalog keeps the total of each size; free boxes never go above it", { skip }, async () => {
+  const owner = cookiesOf(await login(REDE_OWNER, "Senha-forte-123", "10.0.10.1"));
+  const boxes = (await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } })).json();
+  assert.ok(boxes.every((b: { totalCount: unknown }) => b.totalCount === null));
+  const [first] = boxes;
+  const save = (list: object[]) => app.inject({ method: "PUT", url: "/api/v1/boxes", headers: jsonHeaders(owner), payload: { boxes: list } });
+  const tooMany = await save(boxes.map((b: { id: string }) => b.id === first.id ? { ...b, totalCount: 2, freeCount: 3 } : b));
+  assert.deepEqual([tooMany.statusCode, tooMany.json().error], [400, "free_above_total"]);
+  assert.equal((await save(boxes.map((b: object) => ({ ...b, totalCount: -1 })))).statusCode, 400);
+  const saved = await save(boxes.map((b: { id: string }) => b.id === first.id ? { ...b, totalCount: 10, freeCount: 9 } : b));
+  assert.equal(saved.statusCode, 200, saved.body);
+  const stored = saved.json().boxes.find((b: { id: string }) => b.id === first.id);
+  assert.deepEqual([stored.totalCount, stored.freeCount], [10, 9]);
+  const stock = (delta: number) => app.inject({ method: "POST", url: "/api/v1/boxes/stock", headers: jsonHeaders(owner), payload: { boxId: first.id, delta } });
+  assert.equal((await stock(5)).json().freeCount, 10);
+  assert.equal((await stock(-3)).json().freeCount, 7);
+});
+
+test("billing: the day after the due date unpaid the company is blocked; a recorded payment frees it", { skip }, async () => {
+  await db.query("DELETE FROM rate_limits");
+  const admin = cookiesOf(await login(OWNER, PASSWORD, "10.0.11.1"));
+  const owner = cookiesOf(await login(REDE_OWNER, "Senha-forte-123", "10.0.11.2"));
+  const today = (await db.query("SELECT to_char((now() AT TIME ZONE 'America/Sao_Paulo')::date, 'YYYY-MM-DD') AS d")).rows[0].d as string;
+  const shift = async (days: number) => (await db.query("SELECT to_char($1::date + $2::int, 'YYYY-MM-DD') AS d", [today, days])).rows[0].d as string;
+  const patch = (payload: object, cookie = admin) => app.inject({ method: "PATCH", url: `/api/v1/admin/tenants/${REDE}`, headers: jsonHeaders(cookie), payload });
+
+  assert.equal((await patch({ plan: "essencial" }, owner)).json().error, "platform_admin_required");
+  assert.equal((await patch({ plan: "ouro" })).json().error, "invalid_plan");
+  assert.equal((await patch({ paymentUrl: "http://pagar.test" })).json().error, "invalid_payment_url");
+  assert.equal((await patch({ paidUntil: "2026-02-30" })).json().error, "invalid_due_date");
+  const link = "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=teste";
+  // Due today: still open, with a warning for the owner.
+  const set = await patch({ plan: "profissional", planPrice: 497, paymentUrl: link, paidUntil: today });
+  assert.equal(set.statusCode, 200, set.body);
+  assert.deepEqual(set.json().billing, { plan: "profissional", planPrice: 497, paymentUrl: link, paidUntil: today, daysLeft: 0, blocked: false });
+  const due = (await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: owner } })).json();
+  assert.deepEqual(due.tenant.billing, { paidUntil: today, daysLeft: 0, blocked: false, plan: "profissional", planPrice: 497, paymentUrl: link });
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } })).statusCode, 200);
+  const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE }, remoteAddress: "10.0.11.9" }));
+
+  // Due yesterday: the panel, the operators and the customer link are blocked; the session still says why.
+  const yesterday = await shift(-1);
+  assert.equal((await patch({ paidUntil: yesterday })).json().billing.blocked, true);
+  const blocked = await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } });
+  assert.deepEqual([blocked.statusCode, blocked.json().error], [402, "subscription_overdue"]);
+  const blockedSession = (await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: owner } })).json();
+  assert.deepEqual([blockedSession.tenant.billing.blocked, blockedSession.tenant.billing.paymentUrl], [true, link]);
+  const operatorSession = cookiesOf(await login(REDE_OPERATOR, "Senha-forte-123", "10.0.11.3"));
+  const opBilling = (await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: operatorSession } })).json().tenant.billing;
+  assert.deepEqual(opBilling, { paidUntil: yesterday, daysLeft: -1, blocked: true });
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: operatorSession } })).statusCode, 402);
+  const suspended = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE }, remoteAddress: "10.0.11.8" });
+  assert.deepEqual([suspended.statusCode, suspended.json().error, suspended.json().tenant.name], [403, "tenant_suspended", "Rede Guarda Tudo"]);
+  const { headers: uploadHeaders, payload: uploadBody } = multipart(PNG_A);
+  const during = await app.inject({ method: "POST", url: "/api/public/v1/uploads", headers: { ...uploadHeaders, cookie: customer }, payload: uploadBody });
+  assert.deepEqual([during.statusCode, during.json().error], [403, "tenant_suspended"]);
+  // Other companies keep working.
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: admin } })).statusCode, 200);
+
+  const list = (await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: admin } })).json();
+  const rede = list.tenants.find((t: { id: string }) => t.id === REDE);
+  assert.equal(rede.billing.blocked, true);
+  assert.ok(rede.estimatesMonth >= 1);
+
+  // Paid late: the month counts from today.
+  assert.equal((await app.inject({ method: "POST", url: `/api/v1/admin/tenants/${REDE}/payments`, headers: jsonHeaders(admin), payload: { months: 0 } })).statusCode, 400);
+  const paid = await app.inject({ method: "POST", url: `/api/v1/admin/tenants/${REDE}/payments`, headers: jsonHeaders(admin), payload: { months: 1 } });
+  assert.equal(paid.statusCode, 200, paid.body);
+  const nextMonth = (await db.query("SELECT to_char(($1::date + interval '1 month')::date, 'YYYY-MM-DD') AS d", [today])).rows[0].d;
+  assert.deepEqual([paid.json().billing.paidUntil, paid.json().billing.blocked], [nextMonth, false]);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } })).statusCode, 200);
+  // Paid on time: the cycle keeps its day.
+  const again = await app.inject({ method: "POST", url: `/api/v1/admin/tenants/${REDE}/payments`, headers: jsonHeaders(admin), payload: { months: 12 } });
+  const yearAfter = (await db.query("SELECT to_char(($1::date + interval '13 months')::date, 'YYYY-MM-DD') AS d", [today])).rows[0].d;
+  assert.equal(again.json().billing.paidUntil, yearAfter);
+  // No due date: not billed, never blocked.
+  assert.deepEqual((await patch({ paidUntil: null })).json().billing.daysLeft, null);
 });

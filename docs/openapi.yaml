@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.8.0
+  version: 0.9.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -310,6 +310,8 @@ paths:
                         units: { type: integer }
                         estimates30d: { type: integer }
                         quotes30d: { type: integer }
+                        estimatesMonth: { type: integer, description: Estimativas desde o dia 1 do mês (franquia do plano) }
+                        billing: { $ref: "#/components/schemas/Billing" }
                         customerPath: { type: string }
         "403": { description: "`platform_admin_required`" }
     post:
@@ -326,6 +328,10 @@ paths:
                 name: { type: string, minLength: 2, maxLength: 80 }
                 id: { type: string, description: "Endereço no link (`?empresa=`); sem ele, vem do nome" }
                 ownerEmail: { type: string, format: email }
+                plan: { $ref: "#/components/schemas/Plan" }
+                planPrice: { type: number, description: Mensalidade em reais }
+                paymentUrl: { type: string, description: "Link de pagamento (https), ex.: plano de assinatura do Mercado Pago" }
+                paidUntil: { type: string, format: date, description: Primeiro vencimento }
       responses:
         "201":
           description: Empresa criada
@@ -334,15 +340,47 @@ paths:
               schema:
                 type: object
                 properties:
-                  tenant: { type: object, properties: { id: { type: string }, name: { type: string }, customerPath: { type: string } } }
+                  tenant: { type: object, properties: { id: { type: string }, name: { type: string }, customerPath: { type: string }, billing: { $ref: "#/components/schemas/Billing" } } }
                   owner: { type: object, properties: { email: { type: string }, account: { type: string, enum: [created, existing] }, temporaryPassword: { type: string } } }
-        "400": { description: "`invalid_name`, `invalid_tenant_id` ou `invalid_email`" }
+        "400": { description: "`invalid_name`, `invalid_tenant_id`, `invalid_email`, `invalid_plan`, `invalid_plan_price`, `invalid_payment_url` ou `invalid_due_date`" }
         "403": { description: "`platform_admin_required`" }
         "409": { description: "`tenant_exists`" }
+  /v1/admin/tenants/{id}:
+    patch:
+      summary: Plano, mensalidade, link de pagamento e vencimento de uma empresa
+      description: Campos ausentes ficam como estão; null ou vazio apaga. Sem vencimento, a empresa não é cobrada nem bloqueada.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                plan: { $ref: "#/components/schemas/Plan" }
+                planPrice: { type: [number, "null"] }
+                paymentUrl: { type: [string, "null"] }
+                paidUntil: { type: [string, "null"], format: date }
+      responses:
+        "200": { description: Cobrança salva, content: { application/json: { schema: { type: object, properties: { id: { type: string }, billing: { $ref: "#/components/schemas/Billing" } } } } } }
+        "400": { description: "`invalid_plan`, `invalid_plan_price`, `invalid_payment_url` ou `invalid_due_date`" }
+        "404": { description: "`tenant_not_found`" }
+  /v1/admin/tenants/{id}/payments:
+    post:
+      summary: Registrar um pagamento recebido
+      description: "O vencimento avança `months` meses: pago em dia, a partir do vencimento; com atraso, a partir de hoje (horário de Brasília). Libera a empresa bloqueada."
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { months: { type: integer, minimum: 1, maximum: 24, default: 1 } } }
+      responses:
+        "200": { description: Pagamento registrado, content: { application/json: { schema: { type: object, properties: { id: { type: string }, billing: { $ref: "#/components/schemas/Billing" } } } } } }
+        "400": { description: "`invalid_months`" }
+        "404": { description: "`tenant_not_found`" }
   /v1/boxes/stock:
     post:
       summary: Dar baixa ou devolver boxes livres de um tamanho
-      description: Soma `delta` à quantidade livre (nunca abaixo de zero). Se a unidade não controla a quantidade desse tamanho, nada muda e `tracked` é false.
+      description: Soma `delta` à quantidade livre (nunca abaixo de zero nem acima do total do tamanho). Se a unidade não controla a quantidade desse tamanho, nada muda e `tracked` é false.
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
       requestBody:
@@ -858,7 +896,8 @@ components:
         - type: object
           properties:
             monthlyPrice: { type: [number, "null"], exclusiveMinimum: 0, maximum: 1000000, description: Preço mensal em reais }
-            freeCount: { type: [integer, "null"], minimum: 0, maximum: 10000, description: "Boxes livres deste tamanho na unidade; 0 tira o tamanho da recomendação; null = sem controle" }
+            freeCount: { type: [integer, "null"], minimum: 0, maximum: 10000, description: "Boxes livres deste tamanho na unidade; 0 tira o tamanho da recomendação; null = sem controle. Não pode passar de totalCount (`free_above_total`)" }
+            totalCount: { type: [integer, "null"], minimum: 0, maximum: 10000, description: "Boxes deste tamanho na unidade (livres e alugados); null = sem controle" }
     Unit:
       type: object
       properties:
@@ -926,6 +965,21 @@ components:
         role: { type: string, enum: [owner, operator] }
         unitId: { type: [string, "null"], description: "Filial a que a pessoa se limita; null = todas" }
         customerPath: { type: string, description: "Link para clientes da unidade da pessoa (só na sessão atual)" }
+        billing: { $ref: "#/components/schemas/Billing", description: "Só na sessão atual. Operadores recebem só paidUntil, daysLeft e blocked." }
+        blocked: { type: boolean, description: "Nas outras empresas da pessoa: mensalidade vencida" }
+    Plan:
+      type: [string, "null"]
+      enum: [essencial, profissional, rede, cortesia, null]
+    Billing:
+      type: object
+      description: "Assinatura. Bloqueada a partir do dia seguinte ao vencimento sem pagamento: o painel responde 402 `subscription_overdue` e o link dos clientes 403 `tenant_suspended`."
+      properties:
+        plan: { $ref: "#/components/schemas/Plan" }
+        planPrice: { type: [number, "null"] }
+        paymentUrl: { type: [string, "null"] }
+        paidUntil: { type: [string, "null"], format: date, description: Vencimento (pago até) }
+        daysLeft: { type: [integer, "null"], description: "Dias até o vencimento; negativo = vencida" }
+        blocked: { type: boolean }
     QuoteStatus:
       type: string
       enum: [nova, em_atendimento, cotacao_enviada, fechada, perdida]

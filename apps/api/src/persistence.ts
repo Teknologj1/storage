@@ -7,8 +7,24 @@ export interface ImageAssetRecord {
   /** Set when a customer uploaded the image through the public page. */
   customerSessionId?: string | null;
 }
+/**
+ * Subscription of a company. paidUntil is the due date (YYYY-MM-DD, São Paulo time); the day after it, unpaid,
+ * the company is blocked. Without paidUntil the company is not billed and never blocked.
+ */
+export interface Billing { plan: string | null; planPrice: number | null; paymentUrl: string | null; paidUntil: string | null; daysLeft: number | null; blocked: boolean }
 /** unitId: the unit (filial) a person works in; null means the whole company (owners and matriz staff). */
-export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator"; unitId: string | null }
+export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator"; unitId: string | null; billing: Billing }
+// Dates of the subscription follow Brazilian time, so a company is not blocked at 9 p.m. the day before.
+const TODAY = "(now() AT TIME ZONE 'America/Sao_Paulo')::date";
+const billingColumns = (t: string) =>
+  `${t}.plan, ${t}.plan_price, ${t}.payment_url, to_char(${t}.paid_until, 'YYYY-MM-DD') AS paid_until, (${t}.paid_until - ${TODAY}) AS days_left`;
+const toBilling = (row: Record<string, any>): Billing => {
+  const daysLeft = row.days_left === null || row.days_left === undefined ? null : Number(row.days_left);
+  return {
+    plan: row.plan ?? null, planPrice: row.plan_price === null || row.plan_price === undefined ? null : Number(row.plan_price),
+    paymentUrl: row.payment_url ?? null, paidUntil: row.paid_until ?? null, daysLeft, blocked: daysLeft !== null && daysLeft < 0,
+  };
+};
 export interface TeamMember { email: string; role: Membership["role"]; unitId: string | null; userId: string | undefined; createdAt: string }
 export interface EstimateRecord { tenantId: string; unitId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult; photoAssetIds: string[] }
 /** The main unit of every company; it always exists and cannot be deleted. */
@@ -17,6 +33,8 @@ export interface UnitRecord { id: string; name: string; kind: "matriz" | "filial
 /** A company as the platform admin sees it. */
 export interface TenantOverview {
   id: string; name: string; createdAt: string; owners: string[]; members: number; units: number; estimates30d: number; quotes30d: number;
+  /** Estimates since the first day of the current month (plan allowance). */
+  estimatesMonth: number; billing: Billing;
 }
 export interface TenantRecord {
   id: string; name: string; whatsapp: string | null;
@@ -29,8 +47,8 @@ export interface TenantRecord {
  * A catalog box as the team sees it: with its monthly price and how many are free (null when not filled in;
  * a free count of null means the unit does not track it and only Pausar/Ativar counts).
  */
-export type PricedBox = StorageBox & { monthlyPrice: number | null; freeCount: number | null };
-export type BoxInput = StorageBox & { monthlyPrice?: number | null; freeCount?: number | null };
+export type PricedBox = StorageBox & { monthlyPrice: number | null; freeCount: number | null; totalCount: number | null };
+export type BoxInput = StorageBox & { monthlyPrice?: number | null; freeCount?: number | null; totalCount?: number | null };
 export type TenantUpdate = Omit<TenantRecord, "id">;
 export const QUOTE_STATUSES = ["nova", "em_atendimento", "cotacao_enviada", "fechada", "perdida"] as const;
 export type QuoteStatus = typeof QUOTE_STATUSES[number];
@@ -107,12 +125,33 @@ export class PostgresStore implements AuditRepository {
         (SELECT count(*)::int FROM tenant_members m WHERE m.tenant_id=t.id) AS members,
         (SELECT count(*)::int FROM tenant_units u WHERE u.tenant_id=t.id) AS units,
         (SELECT count(*)::int FROM estimates e WHERE e.tenant_id=t.id AND e.created_at > now() - interval '30 days') AS estimates30d,
-        (SELECT count(*)::int FROM quote_requests q WHERE q.tenant_id=t.id AND q.created_at > now() - interval '30 days') AS quotes30d
+        (SELECT count(*)::int FROM quote_requests q WHERE q.tenant_id=t.id AND q.created_at > now() - interval '30 days') AS quotes30d,
+        (SELECT count(*)::int FROM estimates e WHERE e.tenant_id=t.id AND e.created_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo') AS estimates_month,
+        ${billingColumns("t")}
       FROM tenants t ORDER BY t.created_at, t.id`);
     return r.rows.map((row) => ({
       id: row.id, name: row.name, createdAt: new Date(row.created_at).toISOString(), owners: row.owners,
       members: row.members, units: row.units, estimates30d: row.estimates30d, quotes30d: row.quotes30d,
+      estimatesMonth: row.estimates_month, billing: toBilling(row),
     }));
+  }
+  async getBilling(tenantId: string): Promise<Billing | undefined> {
+    const r = await this.pool.query(`SELECT ${billingColumns("t")} FROM tenants t WHERE t.id=$1`, [tenantId]);
+    return r.rows[0] ? toBilling(r.rows[0]) : undefined;
+  }
+  /** Platform admin: plan, price, payment link and due date (null stops billing). */
+  async setBilling(tenantId: string, input: { plan: string | null; planPrice: number | null; paymentUrl: string | null; paidUntil: string | null }): Promise<void> {
+    await this.pool.query("UPDATE tenants SET plan=$2, plan_price=$3, payment_url=$4, paid_until=$5::date WHERE id=$1",
+      [tenantId, input.plan, input.planPrice, input.paymentUrl, input.paidUntil]);
+  }
+  /**
+   * A payment received: the due date moves forward by the months paid. Paid on time, the cycle keeps its day;
+   * paid late, the months count from today, so the company gets the whole period it paid for.
+   */
+  async recordPayment(tenantId: string, months: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE tenants SET paid_until = GREATEST(COALESCE(paid_until, ${TODAY}) + make_interval(months => $2), ${TODAY} + make_interval(months => $2))::date WHERE id=$1`,
+      [tenantId, months]);
   }
 
   // Units (matriz and filiais) of a company.
@@ -206,10 +245,13 @@ export class PostgresStore implements AuditRepository {
   }
   async listMemberships(email: string): Promise<Membership[]> {
     const r = await this.pool.query(
-      "SELECT m.tenant_id, COALESCE(t.name, t.id) AS name, m.role, m.unit_id FROM tenant_members m JOIN tenants t ON t.id=m.tenant_id WHERE m.email=$1 ORDER BY m.created_at, m.tenant_id",
+      `SELECT m.tenant_id, COALESCE(t.name, t.id) AS name, m.role, m.unit_id, ${billingColumns("t")}
+       FROM tenant_members m JOIN tenants t ON t.id=m.tenant_id WHERE m.email=$1 ORDER BY m.created_at, m.tenant_id`,
       [email],
     );
-    return r.rows.map((row) => ({ tenantId: row.tenant_id, tenantName: row.name, role: row.role, unitId: row.role === "owner" ? null : row.unit_id ?? null }));
+    return r.rows.map((row) => ({
+      tenantId: row.tenant_id, tenantName: row.name, role: row.role, unitId: row.role === "owner" ? null : row.unit_id ?? null, billing: toBilling(row),
+    }));
   }
 
   // Team of an operation (Equipe menu).
@@ -247,10 +289,12 @@ export class PostgresStore implements AuditRepository {
   async createCustomerSession(input: { id: string; tenantId: string; unitId: string; tokenHash: string; expiresAt: Date }): Promise<void> {
     await this.pool.query("INSERT INTO customer_sessions(id,tenant_id,unit_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5)", [input.id, input.tenantId, input.unitId, input.tokenHash, input.expiresAt]);
   }
-  async getCustomerSession(tokenHash: string): Promise<{ sessionId: string; tenantId: string; unitId: string; expiresAt: string } | undefined> {
-    const r = await this.pool.query("SELECT id, tenant_id, unit_id, expires_at FROM customer_sessions WHERE token_hash=$1 AND expires_at > now()", [tokenHash]);
+  async getCustomerSession(tokenHash: string): Promise<{ sessionId: string; tenantId: string; unitId: string; expiresAt: string; blocked: boolean } | undefined> {
+    const r = await this.pool.query(
+      `SELECT s.id, s.tenant_id, s.unit_id, s.expires_at, ${billingColumns("t")} FROM customer_sessions s JOIN tenants t ON t.id=s.tenant_id
+       WHERE s.token_hash=$1 AND s.expires_at > now()`, [tokenHash]);
     const row = r.rows[0];
-    return row ? { sessionId: row.id, tenantId: row.tenant_id, unitId: row.unit_id, expiresAt: new Date(row.expires_at).toISOString() } : undefined;
+    return row ? { sessionId: row.id, tenantId: row.tenant_id, unitId: row.unit_id, expiresAt: new Date(row.expires_at).toISOString(), blocked: toBilling(row).blocked } : undefined;
   }
 
   /** Counts one hit in the current fixed window and returns the total for that window. */
@@ -279,10 +323,11 @@ export class PostgresStore implements AuditRepository {
     });
   }
   async getPricedBoxes(tenantId: string, unitId: string): Promise<PricedBox[]> {
-    const result = await this.pool.query("SELECT box, monthly_price, free_count FROM storage_boxes WHERE tenant_id=$1 AND unit_id=$2 ORDER BY box_id", [tenantId, unitId]);
+    const result = await this.pool.query("SELECT box, monthly_price, free_count, total_count FROM storage_boxes WHERE tenant_id=$1 AND unit_id=$2 ORDER BY box_id", [tenantId, unitId]);
     return result.rows.map((row) => ({
       ...(row.box as StorageBox), monthlyPrice: row.monthly_price === null ? null : Number(row.monthly_price),
       freeCount: row.free_count === null ? null : Number(row.free_count),
+      totalCount: row.total_count === null ? null : Number(row.total_count),
     }));
   }
   /** Replaces a unit's catalog. Price and free count have their own columns, so they never reach an estimate. */
@@ -291,9 +336,9 @@ export class PostgresStore implements AuditRepository {
     try {
       await client.query("BEGIN");
       await client.query("DELETE FROM storage_boxes WHERE tenant_id=$1 AND unit_id=$2", [tenantId, unitId]);
-      for (const { monthlyPrice, freeCount, ...box } of boxes) await client.query(
-        "INSERT INTO storage_boxes(tenant_id,unit_id,box_id,box,monthly_price,free_count) VALUES($1,$2,$3,$4::jsonb,$5,$6)",
-        [tenantId, unitId, box.id, JSON.stringify(box), monthlyPrice ?? null, freeCount ?? null],
+      for (const { monthlyPrice, freeCount, totalCount, ...box } of boxes) await client.query(
+        "INSERT INTO storage_boxes(tenant_id,unit_id,box_id,box,monthly_price,free_count,total_count) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7)",
+        [tenantId, unitId, box.id, JSON.stringify(box), monthlyPrice ?? null, freeCount ?? null, totalCount ?? null],
       );
       await client.query("COMMIT");
     } catch (error) {
@@ -301,10 +346,10 @@ export class PostgresStore implements AuditRepository {
       throw error;
     } finally { client.release(); }
   }
-  /** Adds or takes boxes from the free count (never below zero); undefined when the box or its count does not exist. */
+  /** Adds or takes boxes from the free count (never below zero nor above the total); undefined when the box does not exist. */
   async adjustFreeCount(tenantId: string, unitId: string, boxId: string, delta: number): Promise<number | null | undefined> {
     const r = await this.pool.query(
-      `UPDATE storage_boxes SET free_count = CASE WHEN free_count IS NULL THEN NULL ELSE GREATEST(0, free_count + $4) END
+      `UPDATE storage_boxes SET free_count = CASE WHEN free_count IS NULL THEN NULL ELSE LEAST(COALESCE(total_count, 2147483647), GREATEST(0, free_count + $4)) END
        WHERE tenant_id=$1 AND unit_id=$2 AND box_id=$3 RETURNING free_count`, [tenantId, unitId, boxId, delta]);
     if (!r.rows[0]) return undefined;
     return r.rows[0].free_count === null ? null : Number(r.rows[0].free_count);
