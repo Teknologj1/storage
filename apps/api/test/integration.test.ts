@@ -185,7 +185,7 @@ test("customer page: a session per visitor, limited to its own estimates", { ski
   const stored = reviewed.json().items as Array<Record<string, unknown>>;
   assert.equal(stored[1]!.extra, undefined);
   assert.equal(stored[1]!.upright, items[1]!.stackable !== true);
-  assert.equal(reviewed.json().algorithmVersion, "space-fit-0.2.0");
+  assert.equal(reviewed.json().algorithmVersion, "space-fit-0.3.0");
   assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${id}`, headers: { cookie: customer } })).statusCode, 200);
 
   // Another visitor cannot read it or reuse its photos; the customer cookie opens no operator route.
@@ -470,7 +470,20 @@ test("team quotes: list, search, detail with photos, status changes; other opera
   assert.deepEqual(filtered.json().quotes.map((q: { id: string }) => q.id), [older.id]);
   assert.equal(filtered.json().newCount, 1);
 
+  // The team edits the items of a requested quote: the box and the area are recalculated from the volume.
+  const edited = [
+    { category: "Sofá de 3 lugares", quantity: 1, dimensionsM: { length: 2.1, width: 0.9, height: 0.9 }, confidence: 1, stackable: false, upright: true, evidence: "" },
+    { category: "Caixa média", quantity: 8, dimensionsM: { length: 0.6, width: 0.4, height: 0.4 }, confidence: 1, stackable: false, evidence: "adicionado pela equipe" },
+  ];
+  const review = await app.inject({ method: "PUT", url: `/api/v1/estimates/${older.estimateId}/review`, headers: { cookie: owner }, payload: { items: edited } });
+  assert.equal(review.statusCode, 200, review.body);
+  const after = (await app.inject({ method: "GET", url: `/api/v1/quotes/${older.id}`, headers: { cookie: owner } })).json();
+  assert.deepEqual(after.estimate.items.map((i: { category: string; quantity: number }) => [i.category, i.quantity]), [["Sofá de 3 lugares", 1], ["Caixa média", 8]]);
+  assert.ok(Math.abs(after.estimate.estimatedFloorAreaM2 - Math.max((1.701 + 0.768) / after.estimate.recommendation.box.usableHeightM, 0.81) / 0.68) < 1e-9);
+  assert.equal(after.quote.code, older.code);
+
   const other = cookiesOf(await login(OTHER, PASSWORD, "10.0.3.7"));
+  assert.equal((await app.inject({ method: "PUT", url: `/api/v1/estimates/${older.estimateId}/review`, headers: { cookie: other }, payload: { items: edited } })).statusCode, 404);
   assert.equal((await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: other } })).json().quotes.length, 0);
   assert.equal((await app.inject({ method: "GET", url: `/api/v1/quotes/${older.id}`, headers: { cookie: other } })).statusCode, 404);
   assert.equal((await app.inject({ method: "PATCH", url: `/api/v1/quotes/${older.id}`, headers: { cookie: other }, payload: { status: "perdida" } })).statusCode, 404);

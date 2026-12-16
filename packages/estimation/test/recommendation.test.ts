@@ -63,20 +63,33 @@ test("says to store standing up when that is what makes it fit", () => {
   assert.ok(result.warnings.includes("Para caber no Box PP, guarde em pé (apoiado na lateral): sofá retrátil de 2 lugares."));
 });
 
-test("names only the items that need to stand up, those that free the most floor first", () => {
+test("names only the items that need to stand up to fit the floor", () => {
   const items = [
     item({ category: "Sofá de 3 lugares", stackable: false, upright: true, dimensionsM: { length: 2.1, width: 0.9, height: 0.9 } }),
     retractableSofa(true),
     item({ category: "Bicicleta", stackable: false, upright: true, dimensionsM: { length: 1.8, width: 0.6, height: 1.1 } }),
   ];
-  // Lying down they need (1.89 + 1.9 + 1.08) / 0.68 = 7.2 m² of the 6 m² of M. Standing the 3-seat sofa frees
-  // the most floor (2.1 × 0.9 down to 0.9 × 0.9) and is enough: (0.81 + 1.9 + 1.08) / 0.68 = 5.6 m².
-  const result = recommendBox("e11", analysis(items), boxes.filter((box) => box.id === "m"));
-  assert.equal(result.recommendation?.box.id, "m");
-  assert.ok(result.warnings.includes("Para caber no M, guarde em pé (apoiado na lateral): sofá de 3 lugares."), result.warnings.join(" / "));
-  // In a smaller box both sofas must stand.
-  const smaller: StorageBox = { ...boxes[2]!, id: "m5", label: "M5", usableLengthM: 2.5, usableWidthM: 2 };
-  assert.ok(recommendBox("e12", analysis(items), [smaller]).warnings.includes("Para caber no M5, guarde em pé (apoiado na lateral): sofá de 3 lugares, sofá retrátil de 2 lugares."));
+  // 4.79 m³ / 2.5 m = 1.92 m² of floor, / 0.68 = 2.82 m². In P (1.5 × 2 m) only the 3-seat sofa (2.1 m) must stand.
+  const result = recommendBox("e11", analysis(items), boxes.filter((box) => box.id === "p"));
+  assert.equal(result.recommendation?.box.id, "p");
+  assert.ok(Math.abs(result.estimatedFloorAreaM2 - (1.701 + 1.9 + 1.188) / 2.5 / 0.68) < 1e-9);
+  assert.ok(result.warnings.includes("Para caber no P, guarde em pé (apoiado na lateral): sofá de 3 lugares."), result.warnings.join(" / "));
+  // On a 1.8 × 1.8 m floor both sofas must stand; in M (3 m long) nothing needs to.
+  const square: StorageBox = { ...boxes[2]!, id: "q", label: "Q", usableLengthM: 1.8, usableWidthM: 1.8 };
+  assert.ok(recommendBox("e12", analysis(items), [square]).warnings.includes("Para caber no Q, guarde em pé (apoiado na lateral): sofá de 3 lugares, sofá retrátil de 2 lugares."));
+  assert.ok(!recommendBox("e13", analysis(items), boxes.filter((box) => box.id === "m")).warnings.some((w) => w.includes("em pé")));
+});
+
+test("the floor comes from the total volume, whatever the storage mode", () => {
+  // A 3-seat sofa standing, 8 medium boxes and 4 chairs: 3.37 m³ / 2.5 m = 1.35 m², / 0.68 = 1.98 m² → P (3 m²).
+  const items = [
+    item({ category: "Sofá de 3 lugares", stackable: false, upright: true, dimensionsM: { length: 2.1, width: 0.9, height: 0.9 } }),
+    item({ category: "Caixa média", quantity: 8, stackable: false, dimensionsM: { length: 0.6, width: 0.4, height: 0.4 } }),
+    item({ category: "Cadeira", quantity: 4, stackable: true, dimensionsM: { length: 0.5, width: 0.5, height: 0.9 } }),
+  ];
+  const result = recommendBox("e14", analysis(items), boxes);
+  assert.equal(result.recommendation?.box.id, "p");
+  assert.ok(Math.abs(result.estimatedFloorAreaM2 - result.totalVolumeM3 / 2.5 / 0.68) < 1e-9);
 });
 
 test("an item must fit the floor sides, not only the area", () => {
@@ -88,7 +101,7 @@ test("an item must fit the floor sides, not only the area", () => {
   assert.equal(recommendBox("e9", analysis([tooLong]), boxes).status, "no_fit");
 });
 
-test("stackable items are piled up to the box height", () => {
+test("items are piled up to the box height", () => {
   // 30 boxes of 0.5 m: 7.5 m² side by side, but 3.75 m³ / 2.5 m = 1.5 m² piled up.
   const result = recommendBox("e10", analysis([item({ quantity: 30, dimensionsM: { length: 0.5, width: 0.5, height: 0.5 } })]), boxes);
   assert.equal(result.recommendation?.box.id, "p");

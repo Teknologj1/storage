@@ -210,6 +210,7 @@ Faça o teste com coisas reais, de preferência de uma mudança de verdade.
 4. Confirme e veja o box. Se só couber com algum item em pé, o resultado avisa quais.
 5. Toque em **Solicitar cotação**, preencha nome e WhatsApp e abra o WhatsApp com a mensagem pronta.
 6. No painel, abra **Cotações**. Confira o código, as fotos, os itens e como guardar cada um, depois mude a situação.
+7. Se o cliente errou alguma medida, toque em **Editar itens**, corrija (ou inclua e remova itens) e toque em **Salvar e recalcular o box**. O box, a área e os avisos são recalculados com o catálogo da unidade. O mesmo botão aparece no detalhe da estimativa, em **Histórico**.
 
 Anote, para cada teste:
 
