@@ -6,6 +6,20 @@ let boxes: any[] = [];
 let estimates: any[] = [];
 /** Operation of the signed-in operator; the API checks it against the login. */
 let tenantId = "";
+// ---------------------------------------------------------------------------
+// Units (matriz and filiais). Lists show every unit or the one picked at the top; the catalog and the team's
+// estimates use the picked unit (the matriz when "Todas"). Filial staff only ever see their own unit.
+interface Unit { id: string; name: string; kind: "matriz" | "filial"; whatsapp: string | null; customerPath: string }
+let units: Unit[] = [];
+let myUnitId: string | null = null;
+let pickedUnit = "";
+const MAIN_UNIT = "matriz";
+const workUnit = () => myUnitId ?? (pickedUnit || MAIN_UNIT);
+const unitName = (id: string | null | undefined) => units.find((u) => u.id === id)?.name ?? (id === MAIN_UNIT ? "Matriz" : id ?? "");
+const multiUnit = () => units.length > 1;
+/** ?unitId= for the lists: the picked unit, or nothing for all of them (the API forces filial staff to theirs). */
+const listUnitParam = () => !myUnitId && pickedUnit ? "unitId=" + encodeURIComponent(pickedUnit) : "";
+const unitSmall = (id: string | undefined) => multiUnit() && id ? "<small>" + esc(unitName(id)) + "</small>" : "";
 /** Box measures without forced decimals: 1,5 · 2 · 2,5. */
 const meters = (value: number) => Number(value).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 /** Monthly price of a box: "R$ 349,90/mês". */
@@ -40,10 +54,11 @@ function handleFailure(error: unknown, fallback: string): void {
 function go(view: string): void {
   // Someone who signed in with a temporary password only sees Minha conta until they choose their own.
   if (document.body.classList.contains("must-change")) view = "account";
-  if ((view === "team" || view === "operation") && !document.body.classList.contains("is-owner")) view = "home";
+  if ((view === "team" || view === "operation" || view === "units") && !document.body.classList.contains("is-owner")) view = "home";
+  if (view === "companies" && !document.body.classList.contains("platform-admin")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
-  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", account: "Minha conta" };
+  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", account: "Minha conta" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
@@ -51,19 +66,30 @@ function go(view: string): void {
   if (view === "team") void loadTeam();
   if (view === "quotes") void loadQuotes();
   if (view === "operation") void loadOperation();
+  if (view === "units") { renderUnits(); void loadUnits().then(renderUnits); }
+  if (view === "companies") void loadCompanies();
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
 document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => go(el.dataset.view!)));
 document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventListener("click", () => go(el.dataset.go!)));
 
+/** Free count of a size with − and + (a box rented or vacated); "sem controle" when the unit does not track it. */
+function stockLine(b: any): string {
+  if (typeof b.freeCount !== "number") return '<span class="stockline">Livres: sem controle</span>';
+  return '<span class="stockline">' + b.freeCount + (b.freeCount === 1 ? " livre" : " livres") +
+    ' <button class="btn light stock" type="button" data-id="' + esc(b.id) + '" data-delta="-1" title="Um box alugado">−1</button>' +
+    '<button class="btn light stock" type="button" data-id="' + esc(b.id) + '" data-delta="1" title="Um box liberado">+1</button></span>';
+}
+const offerable = (b: any) => b.available && b.freeCount !== 0;
 function renderBoxes(): void {
-  $("#boxCount").textContent = String(boxes.filter((b) => b.available).length);
+  $("#boxCount").textContent = String(boxes.filter(offerable).length);
   $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span>' +
     (typeof b.monthlyPrice === "number" ? '<span class="boxprice">' + brl(b.monthlyPrice) + '</span>' : '<span class="boxprice none">Sem preço</span>') + '</td><td>' +
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
-    ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (b.available ? "" : "off") + '">' +
-    (b.available ? "Disponível" : "Indisponível") + '</span></td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
+    ' m²</td><td>' + formatNumber(boxVolumeM3(b), 1) + ' m³</td><td>' + meters(b.doorWidthM) + ' × ' + meters(b.doorHeightM) + ' m</td><td><span class="badge ' + (offerable(b) ? "" : "off") + '">' +
+    (!b.available ? "Pausado" : b.freeCount === 0 ? "Sem box livre" : "Disponível") + '</span>' + stockLine(b) + '</td><td><button class="btn light toggle" data-id="' + esc(b.id) + '">' +
     (b.available ? "Pausar" : "Ativar") + '</button> <button class="btn light edit" data-id="' + esc(b.id) + '">Editar</button> <button class="btn light remove" data-id="' + esc(b.id) + '">Remover</button></td></tr>').join("");
+  document.querySelectorAll<HTMLButtonElement>("#boxRows .stock").forEach((button) => button.addEventListener("click", () => void changeStock(button)));
   document.querySelectorAll<HTMLButtonElement>("#boxRows .edit").forEach((button) => button.addEventListener("click", () => startBoxEdit(button.dataset.id!)));
   document.querySelectorAll<HTMLButtonElement>(".toggle").forEach((button) => button.addEventListener("click", async () => {
     boxes = boxes.map((b) => b.id === button.dataset.id ? { ...b, available: !b.available } : b);
@@ -91,7 +117,7 @@ const quoteCell = (e: any) => e.quote ? '<strong>' + esc(e.quote.code) + '</stro
 /** One estimate per row (home and history); the whole row opens the estimate. */
 function estimateRows(list: any[]): string {
   return list.map((e) => '<tr data-estimate="' + esc(e.estimateId) + '"><td>' + (e.createdAt ? esc(dateTime(e.createdAt)) : "—") + '</td><td>' +
-    esc(ORIGIN[e.origin] ?? "—") + '</td><td>' + e.items.length + (e.items.length === 1 ? " item" : " itens") + '<small>' + formatNumber(e.estimatedFloorAreaM2) + ' m² · ' +
+    esc(ORIGIN[e.origin] ?? "—") + unitSmall(e.unitId) + '</td><td>' + e.items.length + (e.items.length === 1 ? " item" : " itens") + '<small>' + formatNumber(e.estimatedFloorAreaM2) + ' m² · ' +
     formatNumber(e.totalVolumeM3) + ' m³</small></td><td>' + boxCell(e) + '</td><td><span class="badge">' + esc(statusLabel(e.status)) + '</span></td><td>' + quoteCell(e) +
     '</td><td><button class="btn light" type="button">Abrir</button></td></tr>').join("");
 }
@@ -114,7 +140,7 @@ function renderHistory(): void {
 $("#historySearch").addEventListener("input", renderHistory);
 $("#historyFilter").addEventListener("change", renderHistory);
 function renderHome(): void {
-  $("#boxCount").textContent = String(boxes.filter((b) => b.available).length);
+  $("#boxCount").textContent = String(boxes.filter(offerable).length);
   $("#estimateCount").textContent = String(estimates.length);
   // The API lists estimates newest first.
   $("#recentRows").innerHTML = estimateRows(estimates.slice(0, 5)) || '<tr><td colspan="7" class="muted">Nenhuma estimativa por enquanto.</td></tr>';
@@ -122,7 +148,7 @@ function renderHome(): void {
 }
 async function refreshEstimates(): Promise<void> {
   try {
-    estimates = await api("/v1/estimates");
+    estimates = await api("/v1/estimates" + (listUnitParam() ? "?" + listUnitParam() : ""));
     renderHome(); renderHistory();
   } catch (error) { handleFailure(error, "Falha ao atualizar o histórico"); }
 }
@@ -148,7 +174,8 @@ async function openEstimate(id: string): Promise<void> {
     [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + storageLabel(item) + '</td><td>' +
     formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
   detail.innerHTML =
-    '<div class="qhead"><div><div class="muted">Estimativa de ' + (e.createdAt ? esc(dateTime(e.createdAt)) : "—") + (e.origin ? ' · ' + esc(ORIGIN[e.origin] ?? "") : "") + '</div>' +
+    '<div class="qhead"><div><div class="muted">Estimativa de ' + (e.createdAt ? esc(dateTime(e.createdAt)) : "—") + (e.origin ? ' · ' + esc(ORIGIN[e.origin] ?? "") : "") +
+    (multiUnit() && e.unitId ? ' · ' + esc(unitName(e.unitId)) : "") + '</div>' +
     '<div class="qtitle">' + esc(box?.label ?? "Sem box compatível") + '</div></div><div class="linkrow">' +
     (e.quote ? '<button class="btn" type="button" id="estimateQuote">Abrir cotação ' + esc(e.quote.code) + '</button>' : '<span class="muted">Sem pedido de cotação</span>') +
     '<button class="btn light" type="button" id="closeEstimate">Fechar</button></div></div>' +
@@ -183,9 +210,18 @@ async function showEstimatePhotos(id: string): Promise<void> {
     box.innerHTML = '<p class="muted">Não foi possível carregar as fotos.</p>';
   }
 }
+async function changeStock(button: HTMLButtonElement): Promise<void> {
+  button.disabled = true;
+  try {
+    const result = await api("/v1/boxes/stock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ unitId: workUnit(), boxId: button.dataset.id, delta: Number(button.dataset.delta) }) });
+    boxes = boxes.map((b) => b.id === result.boxId ? { ...b, freeCount: result.freeCount } : b);
+    renderBoxes(); renderHome();
+  } catch (error) { handleFailure(error, "Falha ao atualizar os boxes livres"); button.disabled = false; }
+}
 async function saveBoxes(): Promise<void> {
   try {
-    await api("/v1/boxes", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenantId, boxes }) });
+    const saved = await api("/v1/boxes", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenantId, unitId: workUnit(), boxes }) });
+    boxes = saved.boxes;
     renderBoxes(); renderHome();
   } catch (error) { handleFailure(error, "Falha ao salvar boxes"); }
 }
@@ -208,6 +244,7 @@ function startBoxEdit(id: string): void {
   set("id", box.id); set("label", box.label); set("length", box.usableLengthM); set("width", box.usableWidthM);
   set("height", box.usableHeightM); set("doorWidth", box.doorWidthM); set("doorHeight", box.doorHeightM);
   set("price", typeof box.monthlyPrice === "number" ? box.monthlyPrice : "");
+  set("free", typeof box.freeCount === "number" ? box.freeCount : "");
   (form.elements.namedItem("id") as HTMLInputElement).readOnly = true;
   form.closest(".card")!.querySelector("h2")!.textContent = "Editar " + box.label;
   $("#boxSubmit").textContent = "Salvar alterações";
@@ -237,6 +274,7 @@ $("#boxForm").addEventListener("submit", async (event) => {
     usableHeightM: Number(data.get("height")), doorWidthM: Number(data.get("doorWidth")),
     doorHeightM: Number(data.get("doorHeight")), available: true,
     monthlyPrice: Number(data.get("price")) > 0 ? Math.round(Number(data.get("price")) * 100) / 100 : null,
+    freeCount: String(data.get("free") ?? "").trim() === "" ? null : Math.max(0, Math.round(Number(data.get("free")))),
   };
   if (editingBoxId) {
     const previous = boxes.find((b) => b.id === editingBoxId);
@@ -252,14 +290,20 @@ document.addEventListener("space-estimate-created", () => void refreshEstimates(
 
 // ---------------------------------------------------------------------------
 // Session
-interface SessionInfo { user: { email: string; mustChangePassword?: boolean }; tenant: { id: string; name: string; role: string; customerPath?: string } }
+interface SessionInfo {
+  user: { email: string; mustChangePassword?: boolean; platformAdmin?: boolean };
+  tenant: { id: string; name: string; role: string; unitId?: string | null; customerPath?: string };
+}
 let current: SessionInfo | undefined;
 
 function showLogin(message?: string): void {
   tenantId = "";
   current = undefined;
   document.body.classList.add("signed-out");
-  document.body.classList.remove("is-owner", "must-change");
+  document.body.classList.remove("is-owner", "must-change", "platform-admin", "multi-unit");
+  units = []; myUnitId = null; pickedUnit = "";
+  $("#companyResult").hidden = true;
+  ($("#companyMessage") as HTMLTextAreaElement).value = "";
   // A temporary password shown in Equipe must not stay on screen for the next person.
   $("#teamResult").hidden = true;
   ($("#teamMessage") as HTMLTextAreaElement).value = "";
@@ -353,6 +397,8 @@ function applySession(session: SessionInfo): void {
   document.body.classList.remove("signed-out");
   document.body.classList.toggle("is-owner", session.tenant.role === "owner");
   document.body.classList.toggle("must-change", session.user.mustChangePassword === true);
+  document.body.classList.toggle("platform-admin", session.user.platformAdmin === true);
+  myUnitId = session.tenant.unitId ?? null;
   $("#who").textContent = session.user.email;
   $("#accountEmail").textContent = session.user.email;
   $("#tenantName").textContent = session.tenant.name;
@@ -444,7 +490,9 @@ async function diagnose(error: unknown): Promise<string> {
 async function loadData(): Promise<void> {
   $("#connectionStatus").textContent = "Carregando dados da operação...";
   try {
-    const [loadedBoxes, loadedEstimates, meta] = await Promise.all([api("/v1/boxes"), api("/v1/estimates"), api("/v1/meta")]);
+    await loadUnits();
+    const list = listUnitParam() ? "?" + listUnitParam() : "";
+    const [loadedBoxes, loadedEstimates, meta] = await Promise.all([api("/v1/boxes?unitId=" + encodeURIComponent(workUnit())), api("/v1/estimates" + list), api("/v1/meta")]);
     boxes = loadedBoxes;
     estimates = loadedEstimates;
     renderBoxes(); renderHome();
@@ -500,7 +548,10 @@ $("#passwordForm").addEventListener("submit", async (event) => {
 
 // ---------------------------------------------------------------------------
 // Equipe (owners): the API creates the login and returns a temporary password shown only once.
-interface TeamMember { email: string; role: "owner" | "operator"; createdAt?: string; you: boolean; protected: boolean }
+interface TeamMember { email: string; role: "owner" | "operator"; unitId?: string | null; createdAt?: string; you: boolean; protected: boolean }
+/** Unit choices for a team member: the matriz (whole company) or one filial. */
+const unitOptions = (selected: string | null | undefined) => '<option value="">Matriz (vê todas)</option>' +
+  units.filter((u) => u.kind === "filial").map((u) => '<option value="' + esc(u.id) + '"' + (u.id === selected ? " selected" : "") + '>' + esc(u.name) + '</option>').join("");
 const roleName = (role: string) => role === "owner" ? "Dono" : "Operador";
 const teamPath = (email: string) => "/v1/team/" + encodeURIComponent(email);
 
@@ -513,20 +564,29 @@ async function loadTeam(): Promise<void> {
     renderTeam(team.members);
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
-    $("#teamRows").innerHTML = '<tr><td colspan="4">' + esc(error instanceof Error ? error.message : "Não foi possível carregar a equipe.") + '</td></tr>';
+    $("#teamRows").innerHTML = '<tr><td colspan="5">' + esc(error instanceof Error ? error.message : "Não foi possível carregar a equipe.") + '</td></tr>';
   }
 }
 function renderTeam(members: TeamMember[]): void {
   $("#teamRows").innerHTML = members.map((m) => {
     const actions = m.you ? '<span class="muted">Você</span>'
       : m.protected ? '<span class="muted">Definido na Vercel</span>'
-      : '<div class="rowactions"><button class="btn light" data-act="role" data-email="' + esc(m.email) + '" data-role="' + (m.role === "owner" ? "operator" : "owner") + '">' +
+      : '<div class="rowactions">' + (m.role === "operator" && multiUnit() ? '<select data-act="unit" data-email="' + esc(m.email) + '" aria-label="Unidade de ' + esc(m.email) + '">' + unitOptions(m.unitId) + '</select>' : "") +
+        '<button class="btn light" data-act="role" data-email="' + esc(m.email) + '" data-role="' + (m.role === "owner" ? "operator" : "owner") + '">' +
         (m.role === "owner" ? "Tornar operador" : "Tornar dono") + '</button><button class="btn light" data-act="reset" data-email="' + esc(m.email) +
         '">Nova senha</button><button class="btn danger" data-act="remove" data-email="' + esc(m.email) + '">Remover</button></div>';
     return '<tr><td><strong>' + esc(m.email) + '</strong></td><td><span class="badge ' + (m.role === "owner" ? "" : "off") + '">' + roleName(m.role) +
-      '</span></td><td>' + (m.createdAt ? new Date(m.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + actions + '</td></tr>';
-  }).join("") || '<tr><td colspan="4" class="muted">Ninguém na equipe ainda.</td></tr>';
-  document.querySelectorAll<HTMLButtonElement>("#teamRows [data-act]").forEach((button) => button.addEventListener("click", () => void teamAction(button)));
+      '</span></td><td>' + (m.role === "owner" ? "Todas" : m.unitId ? esc(unitName(m.unitId)) : "Matriz (todas)") + '</td><td>' +
+      (m.createdAt ? new Date(m.createdAt).toLocaleDateString("pt-BR") : "—") + '</td><td>' + actions + '</td></tr>';
+  }).join("") || '<tr><td colspan="5" class="muted">Ninguém na equipe ainda.</td></tr>';
+  document.querySelectorAll<HTMLButtonElement>("#teamRows button[data-act]").forEach((button) => button.addEventListener("click", () => void teamAction(button)));
+  document.querySelectorAll<HTMLSelectElement>("#teamRows select[data-act=unit]").forEach((select) => select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      await api(teamPath(select.dataset.email!), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ unitId: select.value || MAIN_UNIT }) });
+      await loadTeam();
+    } catch (error) { handleFailure(error, "Não foi possível mudar a unidade."); select.disabled = false; }
+  }));
 }
 function showCredentials(title: string, hint: string, message: string, email: string): void {
   $("#teamResultTitle").textContent = title;
@@ -550,11 +610,12 @@ $("#teamForm").addEventListener("submit", async (event) => {
   const data = new FormData(form);
   const email = String(data.get("email") ?? "").trim().toLowerCase();
   const role = String(data.get("role") ?? "operator");
+  const unitId = role === "owner" ? "" : String(data.get("unitId") ?? "");
   const button = form.querySelector("button") as HTMLButtonElement;
   formMessage("#teamError", "");
   button.disabled = true;
   try {
-    const result = await api("/v1/team", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, role }) });
+    const result = await api("/v1/team", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, role, ...(unitId ? { unitId } : {}) }) });
     form.reset();
     if (result.temporaryPassword) {
       showCredentials("Acesso criado para " + email, "Envie a mensagem abaixo para a pessoa. A senha temporária aparece só agora: copie antes de fechar.", accessMessage(email, result.temporaryPassword), email);
@@ -638,18 +699,19 @@ async function loadQuotes(): Promise<void> {
   const search = ($("#quoteSearch") as HTMLInputElement).value.trim();
   if (status) params.set("status", status);
   if (search) params.set("q", search);
+  if (listUnitParam()) params.set("unitId", pickedUnit);
   try {
     const data = await api("/v1/quotes" + (params.toString() ? "?" + params : ""));
     quotes = data.quotes;
     showNewQuotes(data.newCount);
-    renderQuotes(Boolean(status || search));
+    renderQuotes(Boolean(status || search || listUnitParam()));
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
     $("#quoteRows").innerHTML = '<tr><td colspan="7">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as cotações.") + '</td></tr>';
   }
 }
 function renderQuotes(filtered: boolean): void {
-  $("#quoteRows").innerHTML = quotes.map((q) => '<tr><td><strong>' + esc(q.code) + '</strong></td><td>' + esc(q.name) + '<small>' + esc(phone(q.whatsapp)) +
+  $("#quoteRows").innerHTML = quotes.map((q) => '<tr><td><strong>' + esc(q.code) + '</strong>' + unitSmall(q.unitId) + '</td><td>' + esc(q.name) + '<small>' + esc(phone(q.whatsapp)) +
     '</small></td><td>' + esc(dateTime(q.createdAt)) + '</td><td>' + formatNumber(q.estimatedFloorAreaM2) + ' m² · ' + formatNumber(q.totalVolumeM3) + ' m³</td><td>' +
     esc(q.boxLabel ?? "Atendimento") + '</td><td>' + statusBadge(q.status) + '</td><td><button class="btn light" data-quote="' + esc(q.id) + '">Abrir</button></td></tr>').join("") ||
     '<tr><td colspan="7" class="muted">' + (filtered ? "Nenhuma cotação encontrada com esse filtro." : "Nenhum pedido ainda. Eles aparecem aqui quando o cliente pede a cotação depois de confirmar a estimativa.") + '</td></tr>';
@@ -704,7 +766,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     '<a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="' + esc("https://wa.me/" + quote.whatsapp + "?text=" + encodeURIComponent(reply)) + '">Responder no WhatsApp</a>' +
     (quote.email ? '<a class="btn light" style="text-decoration:none" href="' + esc("mailto:" + quote.email + "?subject=" + encodeURIComponent("Cotação " + quote.code)) + '">E-mail</a>' : "") +
     '<button class="btn light" type="button" id="quoteEstimate">Ver estimativa</button><button class="btn danger owner-only" type="button" id="deleteQuote">Excluir</button><button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
-    '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv"><dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
+    '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv">' + (multiUnit() ? '<dt>Unidade</dt><dd>' + esc(unitName(quote.unitId)) + '</dd>' : "") + '<dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
     '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
     formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd>' + boxPriceRow(box) + '</dl>' +
     // Notes the customer saw with the result, such as how to store the items to fit this box.
@@ -740,11 +802,25 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     const button = (event.currentTarget as HTMLFormElement).querySelector("button") as HTMLButtonElement;
     button.disabled = true;
     try {
+      const status = ($("#qStatus") as HTMLSelectElement).value;
+      const closing = status === "fechada" && quote.status !== "fechada";
       await api("/v1/quotes/" + encodeURIComponent(quote.id), {
         method: "PATCH", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ status: ($("#qStatus") as HTMLSelectElement).value, notes: ($("#qNotes") as HTMLTextAreaElement).value }),
+        body: JSON.stringify({ status, notes: ($("#qNotes") as HTMLTextAreaElement).value }),
       });
-      formMessage("#quoteMsg", "Salvo.", true);
+      quote.status = status;
+      let message = "Salvo.";
+      // Closed deal: offer to take one box of that size out of the free count of the quote's unit.
+      if (closing && box && confirm("Negócio fechado. Dar baixa de 1 box \"" + box.label + "\" livre" + (multiUnit() ? " na unidade " + unitName(quote.unitId) : "") + "?")) {
+        try {
+          const stock = await api("/v1/boxes/stock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ unitId: quote.unitId, boxId: box.id, delta: -1 }) });
+          message = stock.tracked ? "Salvo. " + box.label + ": " + stock.freeCount + (stock.freeCount === 1 ? " livre agora." : " livres agora.") : "Salvo. Este tamanho está sem controle de quantidade no catálogo.";
+          if (quote.unitId === workUnit()) boxes = boxes.map((b) => b.id === box.id ? { ...b, freeCount: stock.freeCount } : b);
+        } catch (error) {
+          message = "Salvo, mas não deu para dar baixa no box: " + (error instanceof Error ? error.message : "erro desconhecido.");
+        }
+      }
+      formMessage("#quoteMsg", message, true);
       await Promise.all([loadQuotes(), refreshEstimates()]);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
@@ -836,6 +912,198 @@ $("#operationForm").addEventListener("submit", async (event) => {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
     formMessage("#operationMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
   } finally { button.disabled = false; }
+});
+
+// ---------------------------------------------------------------------------
+// Units: picker at the top, links and catalog by unit, Unidades screen (owners).
+const pickKey = () => "boxly-unit:" + tenantId;
+async function loadUnits(): Promise<void> {
+  try {
+    const data = await api("/v1/units");
+    units = data.units;
+    myUnitId = data.yourUnitId ?? null;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    units = [];
+  }
+  let saved = "";
+  try { saved = localStorage.getItem(pickKey()) ?? ""; } catch { /* private mode */ }
+  pickedUnit = myUnitId ? myUnitId : units.some((u) => u.id === saved) ? saved : "";
+  document.body.classList.toggle("multi-unit", multiUnit() || Boolean(myUnitId));
+  const picker = $("#unitPick") as HTMLSelectElement;
+  picker.innerHTML = (myUnitId ? "" : '<option value="">Todas as unidades</option>') +
+    units.map((u) => '<option value="' + esc(u.id) + '">' + esc(u.name) + '</option>').join("");
+  picker.value = pickedUnit;
+  picker.disabled = Boolean(myUnitId);
+  ($("#teamUnit") as HTMLSelectElement).innerHTML = unitOptions(null);
+  updateUnitContext();
+}
+/** Customer link, estimator and notes follow the unit being worked on. */
+function updateUnitContext(): void {
+  const unit = units.find((u) => u.id === workUnit());
+  const path = unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
+  const link = location.origin + path;
+  ($("#customerLink") as HTMLInputElement).value = link;
+  $("#openLink").setAttribute("href", link);
+  $("#customerNav").setAttribute("href", link);
+  $("#estimateCustomerLink").setAttribute("href", link);
+  $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
+  document.querySelector("space-estimator")?.setAttribute("unit-id", workUnit());
+  const name = unitName(workUnit());
+  const all = !myUnitId && !pickedUnit;
+  $("#boxUnitNote").textContent = "Catálogo da unidade " + name + "." + (all ? " Para ver o de outra unidade, escolha-a no topo da página." : "");
+  $("#estimateUnitNote").textContent = "A estimativa usa o catálogo da unidade " + name + " e fica no histórico dela." + (all ? " Para outra unidade, escolha-a no topo da página." : "");
+}
+$("#unitPick").addEventListener("change", async () => {
+  pickedUnit = ($("#unitPick") as HTMLSelectElement).value;
+  try { localStorage.setItem(pickKey(), pickedUnit); } catch { /* private mode */ }
+  updateUnitContext();
+  $("#estimateDetail").hidden = true;
+  $("#quoteDetail").hidden = true;
+  try {
+    boxes = await api("/v1/boxes?unitId=" + encodeURIComponent(workUnit()));
+    renderBoxes();
+  } catch (error) { handleFailure(error, "Falha ao carregar o catálogo"); }
+  await Promise.all([refreshEstimates(), loadQuotes()]);
+});
+$("#teamRole").addEventListener("change", () => {
+  const owner = ($("#teamRole") as HTMLSelectElement).value === "owner";
+  const unit = $("#teamUnit") as HTMLSelectElement;
+  unit.disabled = owner;
+  if (owner) unit.value = "";
+});
+
+let editingUnitId: string | null = null;
+function renderUnits(): void {
+  $("#unitRows").innerHTML = units.map((u) => {
+    const link = location.origin + u.customerPath;
+    return '<tr><td><strong>' + esc(u.name) + '</strong><small>' + (u.kind === "matriz" ? "Matriz" : "Filial") + '</small></td><td>' +
+      (u.whatsapp ? esc(phone(u.whatsapp)) : '<span class="muted">O da empresa</span>') + '</td><td><input class="unitlink" readonly value="' + esc(link) + '" aria-label="Link de ' + esc(u.name) + '"></td>' +
+      '<td><div class="rowactions"><button class="btn light" type="button" data-unit-copy="' + esc(link) + '">Copiar link</button><button class="btn light" type="button" data-unit-edit="' + esc(u.id) + '">Editar</button>' +
+      (u.kind === "filial" ? '<button class="btn danger" type="button" data-unit-delete="' + esc(u.id) + '">Excluir</button>' : "") + '</div></td></tr>';
+  }).join("") || '<tr><td colspan="4" class="muted">Nenhuma unidade.</td></tr>';
+  document.querySelectorAll<HTMLButtonElement>("[data-unit-copy]").forEach((button) => button.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(button.dataset.unitCopy!); } catch { /* the field can be copied by hand */ }
+    button.textContent = "Copiado";
+    setTimeout(() => { button.textContent = "Copiar link"; }, 2000);
+  }));
+  document.querySelectorAll<HTMLButtonElement>("[data-unit-edit]").forEach((button) => button.addEventListener("click", () => startUnitEdit(button.dataset.unitEdit!)));
+  document.querySelectorAll<HTMLButtonElement>("[data-unit-delete]").forEach((button) => button.addEventListener("click", async () => {
+    const unit = units.find((u) => u.id === button.dataset.unitDelete);
+    if (!unit || !confirm("Excluir a unidade " + unit.name + "? O catálogo dela é apagado e o link para clientes deixa de funcionar.")) return;
+    button.disabled = true;
+    try {
+      await api("/v1/units/" + encodeURIComponent(unit.id), { method: "DELETE" });
+      formMessage("#unitMsg", "Unidade " + unit.name + " excluída.", true);
+      await afterUnitChange();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+      formMessage("#unitMsg", error instanceof Error ? error.message : "Não foi possível excluir.");
+      button.disabled = false;
+    }
+  }));
+}
+function startUnitEdit(id: string): void {
+  const unit = units.find((u) => u.id === id);
+  if (!unit) return;
+  editingUnitId = id;
+  ($("#unitName") as HTMLInputElement).value = unit.name;
+  ($("#unitWhatsapp") as HTMLInputElement).value = unit.whatsapp ? phone(unit.whatsapp) : "";
+  $("#unitFormTitle").textContent = "Editar " + unit.name;
+  $("#unitSubmit").textContent = "Salvar alterações";
+  $("#unitCancel").hidden = false;
+  formMessage("#unitMsg", "");
+  $("#unitForm").scrollIntoView({ behavior: "smooth", block: "center" });
+  ($("#unitName") as HTMLInputElement).focus();
+}
+function endUnitEdit(): void {
+  editingUnitId = null;
+  ($("#unitForm") as HTMLFormElement).reset();
+  $("#unitFormTitle").textContent = "Adicionar filial";
+  $("#unitSubmit").textContent = "Adicionar filial";
+  $("#unitCancel").hidden = true;
+}
+$("#unitCancel").addEventListener("click", endUnitEdit);
+async function afterUnitChange(): Promise<void> {
+  await loadUnits();
+  renderUnits();
+  // The team list shows unit names.
+  if (document.querySelector("#team.active")) await loadTeam();
+}
+$("#unitForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#unitSubmit") as HTMLButtonElement;
+  const body = JSON.stringify({ name: ($("#unitName") as HTMLInputElement).value, whatsapp: ($("#unitWhatsapp") as HTMLInputElement).value });
+  button.disabled = true;
+  try {
+    const editing = editingUnitId;
+    const unit = await api(editing ? "/v1/units/" + encodeURIComponent(editing) : "/v1/units", { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body });
+    endUnitEdit();
+    formMessage("#unitMsg", editing ? "Unidade " + unit.name + " salva." : "Filial " + unit.name + " criada. Link para os clientes dela: " + location.origin + unit.customerPath, true);
+    await afterUnitChange();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#unitMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
+  } finally { button.disabled = false; }
+});
+
+// ---------------------------------------------------------------------------
+// Empresas (platform admin): each client company with its first owner.
+async function loadCompanies(): Promise<void> {
+  try {
+    const data = await api("/v1/admin/tenants");
+    $("#companyRows").innerHTML = data.tenants.map((t: any) => '<tr><td><strong>' + esc(t.name) + '</strong><small>' + esc(t.id) + ' · desde ' +
+      new Date(t.createdAt).toLocaleDateString("pt-BR") + '</small></td><td>' + (t.owners.length ? t.owners.map(esc).join("<br>") : '<span class="muted">Sem dono</span>') +
+      '</td><td>' + t.members + (t.members === 1 ? " pessoa" : " pessoas") + ' · ' + t.units + (t.units === 1 ? " unidade" : " unidades") + '</td><td>' +
+      t.estimates30d + (t.estimates30d === 1 ? " estimativa" : " estimativas") + '<small>' + t.quotes30d + (t.quotes30d === 1 ? " cotação" : " cotações") + '</small></td><td><a href="' +
+      esc(t.customerPath) + '" target="_blank" rel="noopener">' + esc(t.customerPath) + '</a></td></tr>').join("") ||
+      '<tr><td colspan="5" class="muted">Nenhuma empresa.</td></tr>';
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    $("#companyRows").innerHTML = '<tr><td colspan="5">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
+  }
+}
+$("#companyForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const button = form.querySelector("button[type=submit]") as HTMLButtonElement;
+  const id = ($("#companyId") as HTMLInputElement).value.trim();
+  const payload = { name: ($("#companyName") as HTMLInputElement).value, ownerEmail: ($("#companyOwner") as HTMLInputElement).value, ...(id ? { id } : {}) };
+  formMessage("#companyMsg", "");
+  button.disabled = true;
+  try {
+    const result = await api("/v1/admin/tenants", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    form.reset();
+    const { tenant, owner } = result;
+    const lines = ["Olá! A área da equipe da " + tenant.name + " no Boxly está pronta.", "", "Endereço: " + location.origin + "/equipe/", "E-mail: " + owner.email];
+    if (owner.temporaryPassword) lines.push("Senha temporária: " + owner.temporaryPassword, "", "No primeiro acesso, você vai criar uma senha só sua.");
+    else lines.push("", "Entre com a senha que você já usa no Boxly.");
+    lines.push("Depois, preencha Operação (nome, WhatsApp e dados da empresa), o Catálogo de boxes e, se tiver filiais, Unidades.", "", "Link para os seus clientes estimarem o espaço: " + location.origin + tenant.customerPath);
+    const message = lines.join("\n");
+    $("#companyResultTitle").textContent = "Empresa " + tenant.name + " criada";
+    $("#companyResultHint").textContent = owner.temporaryPassword
+      ? "Envie a mensagem abaixo para o dono. A senha temporária aparece só agora: copie antes de fechar."
+      : "Este e-mail já tinha uma conta de login, então a senha continua a mesma. Avise o dono:";
+    ($("#companyMessage") as HTMLTextAreaElement).value = message;
+    $("#mailCompanyMessage").setAttribute("href", "mailto:" + encodeURIComponent(owner.email) + "?subject=" + encodeURIComponent("Seu acesso ao Boxly") + "&body=" + encodeURIComponent(message));
+    $("#companyResult").hidden = false;
+    $("#companyResult").scrollIntoView({ behavior: "smooth", block: "center" });
+    await loadCompanies();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#companyMsg", error instanceof Error ? error.message : "Não foi possível criar a empresa.");
+  } finally { button.disabled = false; }
+});
+$("#copyCompanyMessage").addEventListener("click", async () => {
+  const area = $("#companyMessage") as HTMLTextAreaElement;
+  try { await navigator.clipboard.writeText(area.value); }
+  catch { area.select(); document.execCommand("copy"); }
+  $("#copyCompanyMessage").textContent = "Copiada";
+  setTimeout(() => { $("#copyCompanyMessage").textContent = "Copiar mensagem"; }, 2000);
+});
+$("#closeCompanyResult").addEventListener("click", () => {
+  $("#companyResult").hidden = true;
+  ($("#companyMessage") as HTMLTextAreaElement).value = "";
 });
 
 async function init(): Promise<void> {

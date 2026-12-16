@@ -54,6 +54,7 @@ Em **Settings → Environment Variables**, confira se existem estas variáveis n
 | `DATABASE_URL` ou `POSTGRES_URL` | já cadastrada | Banco do Supabase. |
 | `SUPABASE_URL` e `SUPABASE_SECRET_KEY` | já cadastradas | Fotos e login. |
 | `OWNER_EMAILS` | o seu e-mail | Primeiro dono do painel. |
+| `PLATFORM_ADMIN_EMAILS` | opcional | Quem cria empresas clientes no menu **Empresas**. Em branco, vale `OWNER_EMAILS`. |
 | `CRON_SECRET` | texto longo e aleatório | Limpeza diária das fotos vencidas. |
 | `DAILY_ESTIMATE_LIMIT` | opcional, padrão 200 | Máximo de estimativas por dia. Protege o gasto com a IA. |
 | `RESEND_API_KEY` | a chave `re_...` do Resend | Envia os e-mails (aviso de cotação nova e link de nova senha). Veja o passo 2.5. |
@@ -84,7 +85,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.7.0"`, depois do merge da regra nova.
+- `"version":"0.8.0"`, depois do merge de empresas e unidades.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -131,20 +132,44 @@ Passos:
 
 1. Cadastre os boxes reais em **Adicionar box**. A área e o volume aparecem antes de salvar.
 2. Depois de cadastrar os reais, remova os boxes de exemplo (Box P, M e G) com **Remover**. O catálogo precisa ter pelo menos um box.
-3. Use **Pausar** nos boxes que estão alugados. Eles deixam de ser indicados até voltarem a ficar disponíveis.
-4. Em **Preço por mês (R$)**, informe o valor de cada box. Só a equipe vê: o preço aparece no catálogo, na estimativa e na cotação, e nunca na página do cliente. Para mudar uma medida ou o preço, use **Editar**.
+3. Em **Boxes livres deste tamanho**, informe quantos boxes daquele tamanho estão vagos. Com **0**, o tamanho deixa de ser indicado e o Boxly sugere o próximo que caiba. Use **−1** quando alugar e **+1** quando um box vagar; ao marcar uma cotação como **Fechada**, o painel oferece dar baixa de 1 box do tamanho indicado. Em branco, a quantidade não é controlada e vale só **Pausar**.
+4. Use **Pausar** para tirar um tamanho da indicação de vez (reforma, por exemplo), mesmo com boxes livres.
+5. Em **Preço por mês (R$)**, informe o valor de cada box. Só a equipe vê: o preço aparece no catálogo, na estimativa e na cotação, e nunca na página do cliente. Para mudar uma medida ou o preço, use **Editar**.
 
-### 3.3 Equipe
+### 3.3 Unidades (matriz e filiais)
 
-Em **Equipe**, informe o e-mail e o papel (**Operador** ou **Dono**) e clique em **Adicionar à equipe**. Envie à pessoa a senha temporária que aparece. No primeiro acesso, ela cria uma senha própria.
+Se a empresa tiver mais de um endereço, abra **Unidades** e cadastre cada filial com nome e, se quiser, um WhatsApp próprio (em branco, vale o da empresa). Cada filial:
+
+- começa com os tamanhos e preços de box da matriz, e tem o próprio catálogo e a própria contagem de boxes livres;
+- tem o próprio link para clientes (`/estimar/?empresa=...&unidade=...`), mostrado na tela Unidades;
+- tem as próprias estimativas e cotações.
+
+Com mais de uma unidade, aparece um seletor no topo do painel. **Todas as unidades** mostra o histórico e as cotações de todas; escolhendo uma, as listas, o catálogo, o link e a tela **Estimar** passam a ser dessa unidade. A matriz não pode ser excluída, e uma filial só é excluída enquanto não tem estimativas nem pessoas.
+
+### 3.4 Equipe
+
+Em **Equipe**, informe o e-mail, o papel (**Operador** ou **Dono**) e, com filiais cadastradas, a **unidade**, e clique em **Adicionar à equipe**. Envie à pessoa a senha temporária que aparece. No primeiro acesso, ela cria uma senha própria.
+
+- **Matriz (vê todas)**: a pessoa vê todas as unidades, como os donos.
+- **Uma filial**: a pessoa só vê as estimativas, as cotações e o catálogo daquela filial. A unidade pode ser trocada depois na lista da equipe.
 
 Quem esquecer a senha clica em **Esqueci minha senha**, na tela de entrada, e recebe um link por e-mail (precisa do passo 2.5). O link vale por 1 hora e funciona uma vez só.
 
-### 3.4 Link para os clientes
+### 3.5 Link para os clientes
 
 Na **Visão geral**, copie o **Link de atendimento para clientes** (`https://<seu-domínio>/estimar/`). Esse link vai no WhatsApp, no Instagram e no site.
 
 ---
+
+### 3.6 Empresas clientes (administração da Boxly)
+
+Quem está em `PLATFORM_ADMIN_EMAILS` (ou, sem ela, em `OWNER_EMAILS`) vê o menu **Empresas**. Para atender uma nova empresa:
+
+1. Em **Nova empresa**, informe o nome, o e-mail do dono e, se quiser, o endereço que vai no link (`guarda-bem`, por exemplo; em branco, é feito a partir do nome).
+2. Clique em **Criar empresa**. O Boxly cria a empresa com a matriz e o catálogo de exemplo, cria o login do dono e mostra uma mensagem com o endereço, o e-mail, a **senha temporária** e o link dos clientes. Copie e envie ao dono: a senha aparece só nessa hora.
+3. O dono entra, cria a própria senha e preenche Operação, Catálogo, Unidades e Equipe da empresa dele. Cada empresa só vê os próprios dados.
+
+A lista mostra os donos, o tamanho da equipe, as unidades e as estimativas e cotações dos últimos 30 dias de cada empresa.
 
 ## 4. Teste completo pelo celular
 

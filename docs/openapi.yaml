@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -165,6 +165,7 @@ paths:
               properties:
                 email: { type: string, format: email }
                 role: { type: string, enum: [operator, owner], default: operator }
+                unitId: { type: [string, "null"], description: "Filial da pessoa; vazio ou `matriz` = vê todas as unidades. Ignorado para donos." }
       responses:
         "201":
           description: Acesso concedido
@@ -176,7 +177,7 @@ paths:
                   member: { $ref: "#/components/schemas/TeamMember" }
                   account: { type: string, enum: [created, existing] }
                   temporaryPassword: { type: string, description: Só quando a conta foi criada agora }
-        "400": { description: "E-mail (`invalid_email`) ou papel (`invalid_role`) inválidos" }
+        "400": { description: "E-mail (`invalid_email`), papel (`invalid_role`) ou unidade (`invalid_unit`) inválidos" }
         "403": { description: Não é dono }
         "409": { description: "Já faz parte da equipe (`member_exists`)" }
         "503": { description: "Sem `SUPABASE_SECRET_KEY` no servidor (`auth_admin_not_configured`)" }
@@ -184,16 +185,17 @@ paths:
     parameters:
       - $ref: "#/components/parameters/MemberEmail"
     patch:
-      summary: Mudar o papel de uma pessoa (somente donos)
+      summary: Mudar o papel e/ou a unidade de uma pessoa (somente donos)
+      description: O que não for enviado fica como está. Ao virar dono, a pessoa passa a ver todas as unidades.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [role]
               properties:
                 role: { type: string, enum: [operator, owner] }
+                unitId: { type: [string, "null"], description: "Filial; vazio ou `matriz` = todas" }
       responses:
         "200": { description: Papel alterado }
         "404": { description: "Não faz parte da equipe (`member_not_found`)" }
@@ -237,11 +239,136 @@ paths:
         "413": { description: Arquivo acima do limite (4 MB na Vercel) }
         "415": { description: Formato ou assinatura de imagem inválidos }
         "429": { description: Limite de envios atingido }
-  /v1/boxes:
+  /v1/units:
     get:
-      summary: Consultar catálogo da operação
+      summary: Unidades da empresa (matriz e filiais)
+      description: Quem é de uma filial recebe só a própria. `canManage` indica se a pessoa é dona.
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
+      responses:
+        "200":
+          description: Unidades com o link para clientes de cada uma
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  units: { type: array, items: { $ref: "#/components/schemas/Unit" } }
+                  canManage: { type: boolean }
+                  yourUnitId: { type: [string, "null"] }
+    post:
+      summary: Criar filial (somente donos)
+      description: O id vem do nome (`Filial Centro` → `filial-centro`; repetido ganha `-2`). A filial começa com os tamanhos e preços de box da matriz, sem contagem de livres. Até 100 unidades por empresa.
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UnitInput" } } }
+      responses:
+        "201": { description: Filial criada, content: { application/json: { schema: { $ref: "#/components/schemas/Unit" } } } }
+        "400": { description: "`invalid_unit_name` ou `invalid_whatsapp`" }
+        "403": { description: Não é dono }
+  /v1/units/{unitId}:
+    parameters:
+      - $ref: "#/components/parameters/UnitId"
+    patch:
+      summary: Renomear ou trocar o WhatsApp de uma unidade (somente donos)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UnitInput" } } }
+      responses:
+        "200": { description: Unidade salva, content: { application/json: { schema: { $ref: "#/components/schemas/Unit" } } } }
+        "404": { description: "`unit_not_found`" }
+    delete:
+      summary: Excluir uma filial (somente donos)
+      description: Apaga o catálogo dela. A matriz nunca é excluída; uma filial com pessoas ou estimativas também não.
+      responses:
+        "200": { description: Excluída }
+        "409": { description: "`main_unit`, `unit_has_members` ou `unit_has_estimates`" }
+  /v1/admin/tenants:
+    get:
+      summary: Empresas clientes (administração da plataforma)
+      description: Só para e-mails de PLATFORM_ADMIN_EMAILS (ou OWNER_EMAILS, quando ela não existe).
+      responses:
+        "200":
+          description: Empresas com donos e atividade
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenants:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        owners: { type: array, items: { type: string } }
+                        members: { type: integer }
+                        units: { type: integer }
+                        estimates30d: { type: integer }
+                        quotes30d: { type: integer }
+                        customerPath: { type: string }
+        "403": { description: "`platform_admin_required`" }
+    post:
+      summary: Criar empresa com o primeiro dono
+      description: Cria a empresa, a matriz com o catálogo de exemplo e o login do dono com senha temporária (mostrada só nesta resposta). Se uma tentativa anterior parou antes do dono, repetir completa a empresa.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, ownerEmail]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 80 }
+                id: { type: string, description: "Endereço no link (`?empresa=`); sem ele, vem do nome" }
+                ownerEmail: { type: string, format: email }
+      responses:
+        "201":
+          description: Empresa criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant: { type: object, properties: { id: { type: string }, name: { type: string }, customerPath: { type: string } } }
+                  owner: { type: object, properties: { email: { type: string }, account: { type: string, enum: [created, existing] }, temporaryPassword: { type: string } } }
+        "400": { description: "`invalid_name`, `invalid_tenant_id` ou `invalid_email`" }
+        "403": { description: "`platform_admin_required`" }
+        "409": { description: "`tenant_exists`" }
+  /v1/boxes/stock:
+    post:
+      summary: Dar baixa ou devolver boxes livres de um tamanho
+      description: Soma `delta` à quantidade livre (nunca abaixo de zero). Se a unidade não controla a quantidade desse tamanho, nada muda e `tracked` é false.
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [boxId, delta]
+              properties:
+                unitId: { type: string, description: "Sem ele, a matriz (ou a filial da pessoa)" }
+                boxId: { type: string }
+                delta: { type: integer, minimum: -100, maximum: 100, not: { const: 0 } }
+      responses:
+        "200":
+          description: Nova quantidade
+          content:
+            application/json:
+              schema: { type: object, properties: { unitId: { type: string }, boxId: { type: string }, freeCount: { type: [integer, "null"] }, tracked: { type: boolean } } }
+        "404": { description: "`box_not_found`" }
+  /v1/boxes:
+    get:
+      summary: Consultar catálogo de uma unidade
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+        - $ref: "#/components/parameters/UnitQuery"
       responses:
         "200":
           description: "Catálogo próprio, com o preço mensal de cada box (só para a equipe)"
@@ -264,24 +391,26 @@ paths:
               required: [boxes]
               properties:
                 tenantId: { type: string, description: "Opcional; se informado, precisa ser uma operação do usuário" }
+                unitId: { type: string, description: "Unidade do catálogo; sem ele, a matriz (ou a filial da pessoa)" }
                 boxes:
                   type: array
                   items: { $ref: "#/components/schemas/PricedBox" }
       responses:
         "200": { description: "Catálogo salvo; campos desconhecidos de um box são descartados" }
         "400": { description: Catálogo inválido }
-        "403": { description: Operação de outro tenant }
+        "403": { description: "Operação de outro tenant ou unidade de fora (`unit_forbidden`)" }
   /v1/estimates:
     get:
       summary: Listar histórico da operação (inclui as estimativas feitas pela página pública)
-      description: As 200 mais recentes. Cada item é um EstimateResult com `origin` (`customer` = link do cliente, `team` = equipe) e `quote` (`{id, code, status}` do pedido de cotação, ou null).
+      description: As 200 mais recentes. Cada item é um EstimateResult com `unitId`, `origin` (`customer` = link do cliente, `team` = equipe) e `quote` (`{id, code, status}` do pedido de cotação, ou null). Quem é de uma filial vê só as dela.
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
+        - $ref: "#/components/parameters/UnitQuery"
       responses:
         "200": { description: Estimativas recentes }
     post:
       summary: Analisar fotos e gerar um rascunho de inventário (operador)
-      description: Requer consentimento e referências de imagens obtidas por POST /v1/uploads. A recomendação final só é calculada após revisão. Limite diário por operação em DAILY_ESTIMATE_LIMIT (padrão 200).
+      description: Requer consentimento e referências de imagens obtidas por POST /v1/uploads. `unitId` no corpo escolhe o catálogo (padrão a matriz; quem é de uma filial usa sempre a dela). A recomendação final só é calculada após revisão. Limite diário por operação em DAILY_ESTIMATE_LIMIT (padrão 200).
       parameters:
         - $ref: "#/components/parameters/TenantHeader"
       requestBody:
@@ -353,8 +482,8 @@ paths:
         "404": { description: "`photo_not_found`: não é desta estimativa ou já foi excluída pelo prazo" }
   /public/v1/sessions:
     post:
-      summary: Abrir atendimento na página pública (/estimar/ ou /estimar/?empresa=<operação>)
-      description: Grava o cookie `boxly_cs` (HttpOnly, 24 horas). Se o navegador já tem uma sessão válida da mesma operação, ela é mantida. Limite de 30 novas sessões por hora por endereço.
+      summary: Abrir atendimento na página pública (/estimar/, /estimar/?empresa=<operação> e &unidade=<filial>)
+      description: Grava o cookie `boxly_cs` (HttpOnly, 24 horas). Se o navegador já tem uma sessão válida da mesma operação e unidade, ela é mantida. As estimativas da sessão usam o catálogo da unidade, e a cotação vai para o WhatsApp dela (ou o da empresa). Limite de 30 novas sessões por hora por endereço.
       security: []
       requestBody:
         required: true
@@ -364,6 +493,7 @@ paths:
               type: object
               properties:
                 tenantId: { type: string, description: "Sem ele, abre a operação principal" }
+                unitId: { type: string, description: "Filial; sem ele, a matriz" }
       responses:
         "200": { description: Sessão existente mantida }
         "201": { description: Sessão aberta }
@@ -464,6 +594,7 @@ paths:
           required: false
           description: Busca literal por código, nome ou telefone (`%` e `_` não são curingas)
           schema: { type: string, maxLength: 80 }
+        - $ref: "#/components/parameters/UnitQuery"
       responses:
         "200":
           description: Cotações e o número de novas
@@ -644,6 +775,17 @@ components:
       required: true
       description: E-mail da pessoa, codificado para URL
       schema: { type: string, format: email }
+    UnitId:
+      in: path
+      name: unitId
+      required: true
+      schema: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }
+    UnitQuery:
+      in: query
+      name: unitId
+      required: false
+      description: Unidade (matriz ou filial). Nas listas, sem ele vêm todas as unidades que a pessoa vê.
+      schema: { type: string }
     EstimateId:
       in: path
       name: id
@@ -716,6 +858,21 @@ components:
         - type: object
           properties:
             monthlyPrice: { type: [number, "null"], exclusiveMinimum: 0, maximum: 1000000, description: Preço mensal em reais }
+            freeCount: { type: [integer, "null"], minimum: 0, maximum: 10000, description: "Boxes livres deste tamanho na unidade; 0 tira o tamanho da recomendação; null = sem controle" }
+    Unit:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [matriz, filial] }
+        whatsapp: { type: [string, "null"], description: "Só dígitos; null = usa o da empresa" }
+        customerPath: { type: string, example: "/estimar/?empresa=guarda-bem&unidade=filial-centro" }
+    UnitInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 60 }
+        whatsapp: { type: [string, "null"] }
     DetectedItem:
       type: object
       required: [category, quantity, dimensionsM, confidence, stackable, evidence]
@@ -749,7 +906,7 @@ components:
     Session:
       type: object
       properties:
-        user: { type: object, properties: { email: { type: string }, mustChangePassword: { type: boolean, description: Entrou com senha temporária e precisa criar a própria } } }
+        user: { type: object, properties: { email: { type: string }, mustChangePassword: { type: boolean, description: Entrou com senha temporária e precisa criar a própria }, platformAdmin: { type: boolean, description: Pode criar empresas (menu Empresas) } } }
         tenant: { $ref: "#/components/schemas/TenantAccess" }
         tenants: { type: array, items: { $ref: "#/components/schemas/TenantAccess" } }
     TeamMember:
@@ -757,6 +914,7 @@ components:
       properties:
         email: { type: string }
         role: { type: string, enum: [owner, operator] }
+        unitId: { type: [string, "null"], description: "Filial da pessoa; null = todas as unidades" }
         createdAt: { type: string, format: date-time }
         you: { type: boolean }
         protected: { type: boolean, description: Dono definido em OWNER_EMAILS; não pode ser alterado pelo portal }
@@ -766,6 +924,8 @@ components:
         id: { type: string }
         name: { type: string }
         role: { type: string, enum: [owner, operator] }
+        unitId: { type: [string, "null"], description: "Filial a que a pessoa se limita; null = todas" }
+        customerPath: { type: string, description: "Link para clientes da unidade da pessoa (só na sessão atual)" }
     QuoteStatus:
       type: string
       enum: [nova, em_atendimento, cotacao_enviada, fechada, perdida]
@@ -783,6 +943,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         tenantId: { type: string }
+        unitId: { type: string, description: Unidade da estimativa }
         estimateId: { type: string, format: uuid }
         code: { type: string }
         name: { type: string }
