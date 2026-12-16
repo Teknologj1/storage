@@ -48,17 +48,21 @@ async function api(path: string, init: RequestInit = {}): Promise<any> {
 function handleFailure(error: unknown, fallback: string): void {
   if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
   if (error instanceof ApiError && error.code === "password_change_required") { requirePasswordChange(); return; }
+  if (error instanceof ApiError && error.code === "subscription_overdue") { void checkBilling(); return; }
   alert(error instanceof Error ? error.message : fallback);
 }
 
 function go(view: string): void {
   // Someone who signed in with a temporary password only sees Minha conta until they choose their own.
   if (document.body.classList.contains("must-change")) view = "account";
+  // Subscription overdue: only the payment screen and Minha conta.
+  if (document.body.classList.contains("is-blocked") && view !== "account") view = "blocked";
   if ((view === "team" || view === "operation" || view === "units") && !document.body.classList.contains("is-owner")) view = "home";
   if (view === "companies" && !document.body.classList.contains("platform-admin")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
-  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", account: "Minha conta" };
+  $("#moreOpen").classList.toggle("active", MORE_VIEWS.includes(view));
+  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", account: "Minha conta", blocked: "Acesso suspenso" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
@@ -70,19 +74,56 @@ function go(view: string): void {
   if (view === "companies") void loadCompanies();
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
-document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => go(el.dataset.view!)));
+document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => { closeMore(); go(el.dataset.view!); }));
+// Phone: the four main screens in the bar, the rest under Mais.
+const MORE_VIEWS = ["history", "units", "team", "operation", "companies", "account"];
+function closeMore(): void { $("#moreSheet").hidden = true; $("#moreOpen").setAttribute("aria-expanded", "false"); }
+$("#moreOpen").addEventListener("click", () => {
+  const open = $("#moreSheet").hidden;
+  $("#moreSheet").hidden = !open;
+  $("#moreOpen").setAttribute("aria-expanded", String(open));
+});
+$("#moreClose").addEventListener("click", closeMore);
+$("#moreSheet").addEventListener("click", (event) => { if (event.target === event.currentTarget) closeMore(); });
+$("#customerNavMobile").addEventListener("click", closeMore);
 document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventListener("click", () => go(el.dataset.go!)));
 
 /** Free count of a size with − and + (a box rented or vacated); "sem controle" when the unit does not track it. */
 function stockLine(b: any): string {
-  if (typeof b.freeCount !== "number") return '<span class="stockline">Livres: sem controle</span>';
-  return '<span class="stockline">' + b.freeCount + (b.freeCount === 1 ? " livre" : " livres") +
-    ' <button class="btn light stock" type="button" data-id="' + esc(b.id) + '" data-delta="-1" title="Um box alugado">−1</button>' +
-    '<button class="btn light stock" type="button" data-id="' + esc(b.id) + '" data-delta="1" title="Um box liberado">+1</button></span>';
+  const total = typeof b.totalCount === "number" ? b.totalCount : null;
+  if (typeof b.freeCount !== "number") return '<span class="stockline">' + (total === null ? "Livres: sem controle" : total + " no total · livres: sem controle") + '</span>';
+  const full = total !== null && b.freeCount >= total;
+  return '<span class="stockline">' + b.freeCount + (b.freeCount === 1 ? " livre" : " livres") + (total === null ? "" : " de " + total) +
+    ' <button class="btn light stock" type="button" data-id="' + esc(b.id) + '" data-delta="-1" title="Um box alugado"' + (b.freeCount === 0 ? " disabled" : "") + '>−1</button>' +
+    '<button class="btn light stock" type="button" data-id="' + esc(b.id) + '" data-delta="1" title="Um box liberado"' + (full ? " disabled" : "") + '>+1</button></span>';
 }
 const offerable = (b: any) => b.available && b.freeCount !== 0;
+/** Totals of the unit: only sizes with both counts filled in enter the occupancy rate. */
+function stockTotals(list: any[]): { total: number; free: number; tracked: number; missing: number } {
+  const tracked = list.filter((b) => typeof b.totalCount === "number" && typeof b.freeCount === "number");
+  return {
+    total: tracked.reduce((sum, b) => sum + b.totalCount, 0), free: tracked.reduce((sum, b) => sum + b.freeCount, 0),
+    tracked: tracked.length, missing: list.length - tracked.length,
+  };
+}
+function renderStockSummary(): void {
+  const t = stockTotals(boxes);
+  $("#stockSummary").hidden = t.tracked === 0;
+  $("#homeStock").textContent = t.tracked ? t.free + " de " + t.total + " boxes livres" : "";
+  if (!t.tracked) return;
+  const unit = units.find((u) => u.id === workUnit());
+  $("#stockSummaryTitle").textContent = "Ocupação" + (units.length > 1 && unit ? " · " + unit.name : "");
+  $("#stockTotal").textContent = String(t.total);
+  $("#stockFree").textContent = String(t.free);
+  $("#stockRented").textContent = String(t.total - t.free);
+  $("#stockRate").textContent = t.total ? formatNumber((100 * (t.total - t.free)) / t.total, 0) + "%" : "—";
+  $("#stockSummaryNote").textContent = t.missing
+    ? t.missing + (t.missing === 1 ? " tamanho está" : " tamanhos estão") + " sem total ou sem livres preenchidos e não entram na conta."
+    : "Use −1 quando um box for alugado e +1 quando for liberado: a recomendação para o cliente só indica tamanhos com box livre.";
+}
 function renderBoxes(): void {
   $("#boxCount").textContent = String(boxes.filter(offerable).length);
+  renderStockSummary();
   $("#boxRows").innerHTML = boxes.map((b) => '<tr><td><strong>' + esc(b.label) + '</strong><br><span class="muted">' + esc(b.id) + '</span>' +
     (typeof b.monthlyPrice === "number" ? '<span class="boxprice">' + brl(b.monthlyPrice) + '</span>' : '<span class="boxprice none">Sem preço</span>') + '</td><td>' +
     meters(b.usableLengthM) + ' × ' + meters(b.usableWidthM) + ' × ' + meters(b.usableHeightM) + ' m</td><td>' + formatNumber(boxFloorAreaM2(b), 1) +
@@ -141,6 +182,7 @@ $("#historySearch").addEventListener("input", renderHistory);
 $("#historyFilter").addEventListener("change", renderHistory);
 function renderHome(): void {
   $("#boxCount").textContent = String(boxes.filter(offerable).length);
+  renderStockSummary();
   $("#estimateCount").textContent = String(estimates.length);
   // The API lists estimates newest first.
   $("#recentRows").innerHTML = estimateRows(estimates.slice(0, 5)) || '<tr><td colspan="7" class="muted">Nenhuma estimativa por enquanto.</td></tr>';
@@ -245,6 +287,7 @@ function startBoxEdit(id: string): void {
   set("height", box.usableHeightM); set("doorWidth", box.doorWidthM); set("doorHeight", box.doorHeightM);
   set("price", typeof box.monthlyPrice === "number" ? box.monthlyPrice : "");
   set("free", typeof box.freeCount === "number" ? box.freeCount : "");
+  set("total", typeof box.totalCount === "number" ? box.totalCount : "");
   (form.elements.namedItem("id") as HTMLInputElement).readOnly = true;
   form.closest(".card")!.querySelector("h2")!.textContent = "Editar " + box.label;
   $("#boxSubmit").textContent = "Salvar alterações";
@@ -264,6 +307,8 @@ function endBoxEdit(): void {
   $("#boxPreview").textContent = "Área e volume aparecem aqui.";
 }
 $("#boxCancel").addEventListener("click", endBoxEdit);
+const countField = (data: FormData, name: string): number | null =>
+  String(data.get(name) ?? "").trim() === "" ? null : Math.max(0, Math.round(Number(data.get(name))));
 $("#boxForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget as HTMLFormElement;
@@ -274,8 +319,13 @@ $("#boxForm").addEventListener("submit", async (event) => {
     usableHeightM: Number(data.get("height")), doorWidthM: Number(data.get("doorWidth")),
     doorHeightM: Number(data.get("doorHeight")), available: true,
     monthlyPrice: Number(data.get("price")) > 0 ? Math.round(Number(data.get("price")) * 100) / 100 : null,
-    freeCount: String(data.get("free") ?? "").trim() === "" ? null : Math.max(0, Math.round(Number(data.get("free")))),
+    freeCount: countField(data, "free"),
+    totalCount: countField(data, "total"),
   };
+  if (box.freeCount !== null && box.totalCount !== null && box.freeCount > box.totalCount) {
+    alert("Há mais boxes livres (" + box.freeCount + ") do que o total (" + box.totalCount + "). Confira os números.");
+    return;
+  }
   if (editingBoxId) {
     const previous = boxes.find((b) => b.id === editingBoxId);
     boxes = boxes.map((b) => b.id === editingBoxId ? { ...box, id: editingBoxId!, available: previous?.available ?? true } : b);
@@ -290,9 +340,10 @@ document.addEventListener("space-estimate-created", () => void refreshEstimates(
 
 // ---------------------------------------------------------------------------
 // Session
+interface Billing { paidUntil: string | null; daysLeft: number | null; blocked: boolean; plan?: string | null; planPrice?: number | null; paymentUrl?: string | null }
 interface SessionInfo {
   user: { email: string; mustChangePassword?: boolean; platformAdmin?: boolean };
-  tenant: { id: string; name: string; role: string; unitId?: string | null; customerPath?: string };
+  tenant: { id: string; name: string; role: string; unitId?: string | null; customerPath?: string; billing?: Billing };
 }
 let current: SessionInfo | undefined;
 
@@ -408,6 +459,7 @@ function applySession(session: SessionInfo): void {
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
+  $("#customerNavMobile").setAttribute("href", link);
   $("#estimateCustomerLink").setAttribute("href", link);
   $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
   // The privacy policy of this operation: same ?empresa= as the customer link.
@@ -416,8 +468,67 @@ function applySession(session: SessionInfo): void {
     : "/privacidade/?empresa=" + encodeURIComponent(tenantId);
   $("#opPrivacyLink").setAttribute("href", privacyPath);
   document.querySelector("space-estimator")?.setAttribute("privacy-url", privacyPath);
+  showBilling(session);
   go(session.user.mustChangePassword ? "account" : "home");
 }
+
+// ---------------------------------------------------------------------------
+// Subscription: a warning in the last 5 days and, the day after the due date unpaid, the payment screen.
+const PLAN_NAMES: Record<string, string> = { essencial: "Essencial", profissional: "Profissional", rede: "Rede", cortesia: "Cortesia" };
+const PLAN_PRICES: Record<string, number> = { essencial: 297, profissional: 497, rede: 897 };
+const PLAN_ESTIMATES: Record<string, number> = { essencial: 150, profissional: 400, rede: 1000 };
+const dateBR = (iso: string) => iso.split("-").reverse().join("/");
+const isBlocked = () => document.body.classList.contains("is-blocked");
+function showBilling(session: SessionInfo): void {
+  const billing = session.tenant.billing;
+  const owner = session.tenant.role === "owner";
+  document.body.classList.toggle("is-blocked", billing?.blocked === true);
+  const bar = $("#billingBar");
+  bar.hidden = true;
+  if (!billing) return;
+  if (billing.blocked) {
+    $("#blockedText").textContent = owner
+      ? "A mensalidade venceu em " + dateBR(billing.paidUntil!) + " e não foi paga. O painel e o link de atendimento dos clientes ficam bloqueados até o pagamento."
+      : "A mensalidade da empresa venceu e o painel está bloqueado. Avise o dono da empresa para regularizar o pagamento.";
+    const rows: string[] = [];
+    if (owner && billing.plan) rows.push("<dt>Plano</dt><dd>" + esc(PLAN_NAMES[billing.plan] ?? billing.plan) + (typeof billing.planPrice === "number" ? " · " + brl(billing.planPrice) : "") + "</dd>");
+    if (billing.paidUntil) rows.push("<dt>Vencimento</dt><dd>" + dateBR(billing.paidUntil) + "</dd>");
+    $("#blockedPlan").innerHTML = rows.join("");
+    const pay = $("#blockedPay") as HTMLAnchorElement;
+    pay.hidden = !(owner && billing.paymentUrl);
+    if (billing.paymentUrl) pay.href = billing.paymentUrl;
+    ($("#blockedMsg") as HTMLElement).hidden = true;
+    return;
+  }
+  if (!owner || billing.daysLeft === null || billing.daysLeft > 5) return;
+  $("#billingBarText").textContent = billing.daysLeft === 0
+    ? "Sua mensalidade vence hoje. Sem o pagamento, o acesso é bloqueado amanhã."
+    : "Sua mensalidade vence em " + billing.daysLeft + (billing.daysLeft === 1 ? " dia" : " dias") + " (" + dateBR(billing.paidUntil!) + ").";
+  const pay = $("#billingBarPay") as HTMLAnchorElement;
+  pay.hidden = !billing.paymentUrl;
+  if (billing.paymentUrl) pay.href = billing.paymentUrl;
+  bar.hidden = false;
+}
+/** Reads the session again: after a payment is recorded the panel opens; still unpaid, the payment screen stays. */
+async function checkBilling(): Promise<boolean> {
+  try {
+    const session = await api("/v1/auth/session");
+    const wasBlocked = isBlocked();
+    applySession(session);
+    if (!session.tenant.billing?.blocked && wasBlocked) await loadData();
+    return !session.tenant.billing?.blocked;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) showLogin(error.message);
+    return false;
+  }
+}
+$("#blockedCheck").addEventListener("click", async () => {
+  const button = $("#blockedCheck") as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    if (!await checkBilling()) formMessage("#blockedMsg", "Ainda não consta o pagamento. Se você já pagou, a confirmação pode levar até 1 dia útil; envie o comprovante para a Boxly para liberar antes.");
+  } finally { button.disabled = false; }
+});
 function requirePasswordChange(): void {
   document.body.classList.add("must-change");
   go("account");
@@ -462,6 +573,8 @@ const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "A
 function showConnectionStatus(mode?: string, problem?: string): void {
   const banner = $("#connectionStatus");
   banner.className = "callout " + (mode ? "ready" : "error");
+  // Connected: nothing to say at the top (the mode is in the note at the end of the page).
+  banner.hidden = Boolean(mode);
   banner.replaceChildren();
   const message = document.createElement("span");
   message.textContent = mode
@@ -488,6 +601,7 @@ async function diagnose(error: unknown): Promise<string> {
   return error instanceof Error ? error.message : "Erro desconhecido.";
 }
 async function loadData(): Promise<void> {
+  if (isBlocked()) { go("blocked"); return; }
   $("#connectionStatus").textContent = "Carregando dados da operação...";
   try {
     await loadUnits();
@@ -680,17 +794,6 @@ let tenantInfo: {
 function showNewQuotes(count: number): void {
   document.querySelectorAll<HTMLElement>(".navcount").forEach((el) => { el.hidden = count === 0; el.textContent = String(count); });
   $("#newQuoteCount").textContent = String(count);
-  const note = $("#newQuotesNote");
-  note.hidden = count === 0;
-  note.replaceChildren();
-  if (!count) return;
-  const text = document.createElement("span");
-  text.textContent = count === 1 ? "Há 1 pedido de cotação novo. " : "Há " + count + " pedidos de cotação novos. ";
-  const open = document.createElement("button");
-  open.type = "button"; open.className = "btn light"; open.textContent = "Ver cotações";
-  open.style.marginLeft = "6px";
-  open.addEventListener("click", () => go("quotes"));
-  note.append(text, open);
 }
 async function loadQuotes(): Promise<void> {
   if (!tenantId) return;
@@ -946,6 +1049,7 @@ function updateUnitContext(): void {
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
+  $("#customerNavMobile").setAttribute("href", link);
   $("#estimateCustomerLink").setAttribute("href", link);
   $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
   document.querySelector("space-estimator")?.setAttribute("unit-id", workUnit());
@@ -1049,26 +1153,107 @@ $("#unitForm").addEventListener("submit", async (event) => {
 
 // ---------------------------------------------------------------------------
 // Empresas (platform admin): each client company with its first owner.
+let companies: any[] = [];
+function billingBadge(b: Billing): string {
+  if (!b.paidUntil) return '<span class="badge off">Sem cobrança</span>';
+  if (b.blocked) return '<span class="badge new">Bloqueada</span><small>venceu em ' + dateBR(b.paidUntil) + '</small>';
+  if (b.daysLeft !== null && b.daysLeft <= 5) return '<span class="badge new">' + (b.daysLeft === 0 ? "Vence hoje" : "Vence em " + b.daysLeft + (b.daysLeft === 1 ? " dia" : " dias")) + '</span><small>' + dateBR(b.paidUntil) + '</small>';
+  return '<span class="badge">Em dia</span><small>vence em ' + dateBR(b.paidUntil) + '</small>';
+}
+function usageCell(t: any): string {
+  const allowance = PLAN_ESTIMATES[t.billing.plan ?? ""];
+  const over = allowance !== undefined && t.estimatesMonth > allowance;
+  return '<span class="usage' + (over ? " over" : "") + '">' + t.estimatesMonth + (allowance ? " de " + allowance : "") + (t.estimatesMonth === 1 ? " estimativa" : " estimativas") + '</span>' +
+    (over ? '<small>' + (t.estimatesMonth - allowance!) + ' acima do plano</small>' : "") + '<small>30 dias: ' + t.quotes30d + (t.quotes30d === 1 ? " cotação" : " cotações") + '</small>';
+}
 async function loadCompanies(): Promise<void> {
   try {
     const data = await api("/v1/admin/tenants");
-    $("#companyRows").innerHTML = data.tenants.map((t: any) => '<tr><td><strong>' + esc(t.name) + '</strong><small>' + esc(t.id) + ' · desde ' +
+    companies = data.tenants;
+    $("#companyRows").innerHTML = companies.map((t: any) => '<tr><td><strong>' + esc(t.name) + '</strong><small>' + esc(t.id) + ' · desde ' +
       new Date(t.createdAt).toLocaleDateString("pt-BR") + '</small></td><td>' + (t.owners.length ? t.owners.map(esc).join("<br>") : '<span class="muted">Sem dono</span>') +
-      '</td><td>' + t.members + (t.members === 1 ? " pessoa" : " pessoas") + ' · ' + t.units + (t.units === 1 ? " unidade" : " unidades") + '</td><td>' +
-      t.estimates30d + (t.estimates30d === 1 ? " estimativa" : " estimativas") + '<small>' + t.quotes30d + (t.quotes30d === 1 ? " cotação" : " cotações") + '</small></td><td><a href="' +
-      esc(t.customerPath) + '" target="_blank" rel="noopener">' + esc(t.customerPath) + '</a></td></tr>').join("") ||
-      '<tr><td colspan="5" class="muted">Nenhuma empresa.</td></tr>';
+      '</td><td>' + (t.billing.plan ? '<strong>' + esc(PLAN_NAMES[t.billing.plan] ?? t.billing.plan) + '</strong>' + (typeof t.billing.planPrice === "number" ? " · " + brl(t.billing.planPrice) : "") + "<br>" : "") +
+      billingBadge(t.billing) + '</td><td>' + usageCell(t) + '</td><td>' + t.members + (t.members === 1 ? " pessoa" : " pessoas") + ' · ' + t.units + (t.units === 1 ? " unidade" : " unidades") +
+      '</td><td><a href="' + esc(t.customerPath) + '" target="_blank" rel="noopener">' + esc(t.customerPath) + '</a></td><td><div class="companyactions">' +
+      (t.billing.paidUntil ? '<button class="btn light paid" type="button" data-id="' + esc(t.id) + '">Pagamento recebido</button>' : "") +
+      '<button class="btn light billing" type="button" data-id="' + esc(t.id) + '">Cobrança</button></div></td></tr>').join("") ||
+      '<tr><td colspan="7" class="muted">Nenhuma empresa.</td></tr>';
+    document.querySelectorAll<HTMLButtonElement>("#companyRows .paid").forEach((button) => button.addEventListener("click", () => void recordPayment(button.dataset.id!)));
+    document.querySelectorAll<HTMLButtonElement>("#companyRows .billing").forEach((button) => button.addEventListener("click", () => openBilling(button.dataset.id!)));
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
-    $("#companyRows").innerHTML = '<tr><td colspan="5">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
+    $("#companyRows").innerHTML = '<tr><td colspan="7">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
   }
 }
+async function recordPayment(id: string): Promise<void> {
+  const company = companies.find((t) => t.id === id);
+  if (!company) return;
+  const answer = prompt("Pagamento recebido de " + company.name + ".\nQuantos meses foram pagos? (1 = mensal, 12 = anual)", "1");
+  if (answer === null) return;
+  const months = Number(answer.trim());
+  if (!Number.isInteger(months) || months < 1 || months > 24) { alert("Informe um número de meses entre 1 e 24."); return; }
+  try {
+    const result = await api("/v1/admin/tenants/" + encodeURIComponent(id) + "/payments", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ months }) });
+    alert(company.name + ": pago até " + dateBR(result.billing.paidUntil) + "." + (company.billing.blocked ? " O acesso foi liberado." : ""));
+    await loadCompanies();
+  } catch (error) { handleFailure(error, "Não foi possível registrar o pagamento."); }
+}
+let billingCompanyId: string | null = null;
+function openBilling(id: string): void {
+  const company = companies.find((t) => t.id === id);
+  if (!company) return;
+  billingCompanyId = id;
+  $("#billingTitle").textContent = "Cobrança · " + company.name;
+  ($("#billingPlan") as HTMLSelectElement).value = company.billing.plan ?? "";
+  ($("#billingPrice") as HTMLInputElement).value = typeof company.billing.planPrice === "number" ? String(company.billing.planPrice) : "";
+  ($("#billingPayUrl") as HTMLInputElement).value = company.billing.paymentUrl ?? "";
+  ($("#billingDue") as HTMLInputElement).value = company.billing.paidUntil ?? "";
+  ($("#billingMsg") as HTMLElement).hidden = true;
+  $("#billingCard").hidden = false;
+  $("#billingCard").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+// Choosing a plan fills in its list price when the price is still empty.
+document.querySelectorAll<HTMLSelectElement>(".planpick").forEach((select) => select.addEventListener("change", () => {
+  const price = select.closest("form")!.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const listPrice = PLAN_PRICES[select.value];
+  if (listPrice && !price.value) price.value = String(listPrice);
+}));
+$("#billingCancel").addEventListener("click", () => { $("#billingCard").hidden = true; billingCompanyId = null; });
+$("#billingForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!billingCompanyId) return;
+  const button = (event.currentTarget as HTMLFormElement).querySelector("button[type=submit]") as HTMLButtonElement;
+  const price = ($("#billingPrice") as HTMLInputElement).value.trim();
+  const payload = {
+    plan: ($("#billingPlan") as HTMLSelectElement).value || null,
+    planPrice: price ? Number(price) : null,
+    paymentUrl: ($("#billingPayUrl") as HTMLInputElement).value.trim() || null,
+    paidUntil: ($("#billingDue") as HTMLInputElement).value || null,
+  };
+  button.disabled = true;
+  try {
+    await api("/v1/admin/tenants/" + encodeURIComponent(billingCompanyId), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    $("#billingCard").hidden = true;
+    billingCompanyId = null;
+    await loadCompanies();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#billingMsg", error instanceof Error ? error.message : "Não foi possível salvar a cobrança.");
+  } finally { button.disabled = false; }
+});
 $("#companyForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget as HTMLFormElement;
   const button = form.querySelector("button[type=submit]") as HTMLButtonElement;
   const id = ($("#companyId") as HTMLInputElement).value.trim();
-  const payload = { name: ($("#companyName") as HTMLInputElement).value, ownerEmail: ($("#companyOwner") as HTMLInputElement).value, ...(id ? { id } : {}) };
+  const price = ($("#companyPrice") as HTMLInputElement).value.trim();
+  const payUrl = ($("#companyPayUrl") as HTMLInputElement).value.trim();
+  const due = ($("#companyDue") as HTMLInputElement).value;
+  const plan = ($("#companyPlan") as HTMLSelectElement).value;
+  const payload = {
+    name: ($("#companyName") as HTMLInputElement).value, ownerEmail: ($("#companyOwner") as HTMLInputElement).value, ...(id ? { id } : {}),
+    ...(plan ? { plan } : {}), ...(price ? { planPrice: Number(price) } : {}), ...(payUrl ? { paymentUrl: payUrl } : {}), ...(due ? { paidUntil: due } : {}),
+  };
   formMessage("#companyMsg", "");
   button.disabled = true;
   try {
@@ -1078,7 +1263,8 @@ $("#companyForm").addEventListener("submit", async (event) => {
     const lines = ["Olá! A área da equipe da " + tenant.name + " no Boxly está pronta.", "", "Endereço: " + location.origin + "/equipe/", "E-mail: " + owner.email];
     if (owner.temporaryPassword) lines.push("Senha temporária: " + owner.temporaryPassword, "", "No primeiro acesso, você vai criar uma senha só sua.");
     else lines.push("", "Entre com a senha que você já usa no Boxly.");
-    lines.push("Depois, preencha Operação (nome, WhatsApp e dados da empresa), o Catálogo de boxes e, se tiver filiais, Unidades.", "", "Link para os seus clientes estimarem o espaço: " + location.origin + tenant.customerPath);
+    if (tenant.billing?.paymentUrl) lines.push("", "Link para a assinatura mensal" + (tenant.billing.planPrice ? " (" + brl(tenant.billing.planPrice) + ")" : "") + ": " + tenant.billing.paymentUrl);
+    lines.push("", "Depois, preencha Operação (nome, WhatsApp e dados da empresa), o Catálogo de boxes e, se tiver filiais, Unidades.", "", "Link para os seus clientes estimarem o espaço: " + location.origin + tenant.customerPath);
     const message = lines.join("\n");
     $("#companyResultTitle").textContent = "Empresa " + tenant.name + " criada";
     $("#companyResultHint").textContent = owner.temporaryPassword

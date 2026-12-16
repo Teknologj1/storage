@@ -17,7 +17,7 @@ import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappL
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.8.0";
+export const API_VERSION = "0.9.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -330,14 +330,24 @@ export const signedInOperator = async (request: FastifyRequest, reply: FastifyRe
   return { kind: "operator", tenantId: membership.tenantId, role: membership.role, unitId: membership.unitId, user, memberships };
 };
 
-/** An operator ready to work: someone who signed in with a temporary password must choose their own first. */
+const OVERDUE_MESSAGE = "O acesso ao painel está suspenso porque a mensalidade venceu e não foi paga. Pague pelo link enviado e avise a Boxly para liberar.";
+/**
+ * An operator ready to work: someone who signed in with a temporary password must choose their own first,
+ * and a company with the subscription overdue (the day after the due date, unpaid) is blocked. The session,
+ * the password and the platform administration keep working, so the owner sees how to pay.
+ */
 export const operator = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
   const principal = await signedInOperator(request, reply);
   if (principal.user.mustChangePassword) {
     throw new HttpError(403, "password_change_required", "Defina uma senha própria para continuar (Minha conta).");
   }
+  const membership = principal.memberships.find((m) => m.tenantId === principal.tenantId);
+  if (membership?.billing.blocked && !platformAdminEmails().includes(principal.user.email)) {
+    throw new HttpError(402, "subscription_overdue", OVERDUE_MESSAGE);
+  }
   return principal;
 };
+const SUSPENDED_MESSAGE = "Atendimento online indisponível no momento. Fale com a empresa pelo WhatsApp.";
 
 /** Owners manage the team of their operation. */
 const owner = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
@@ -352,12 +362,16 @@ export const customer: Resolver = async (request) => {
   const { store } = await getServices();
   const session = await store.getCustomerSession(sha256(token));
   if (!session) throw new HttpError(401, "customer_session_expired", "Sua sessão de atendimento expirou. Recarregue a página para começar de novo.");
+  if (session.blocked) throw new HttpError(403, "tenant_suspended", SUSPENDED_MESSAGE);
   return { kind: "customer", tenantId: session.tenantId, unitId: session.unitId, sessionId: session.sessionId };
 };
 
-/** People who manage the platform: they create companies (Empresas menu). */
+/** People who manage the platform: they create companies and record payments (Empresas menu). */
 const platformAdmin = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
-  const principal = await operator(request, reply);
+  const principal = await signedInOperator(request, reply);
+  if (principal.user.mustChangePassword) {
+    throw new HttpError(403, "password_change_required", "Defina uma senha própria para continuar (Minha conta).");
+  }
   if (!platformAdminEmails().includes(principal.user.email)) throw new HttpError(403, "platform_admin_required", "Somente a administração da plataforma pode gerenciar empresas.");
   return principal;
 };
@@ -447,14 +461,25 @@ export function customerPath(tenantId: string, unitId: string = MAIN_UNIT): stri
   ];
   return "/estimar/" + (params.length ? "?" + params.join("&") : "");
 }
-const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => ({
-  user: { email: user.email, mustChangePassword: user.mustChangePassword === true, platformAdmin: platformAdminEmails().includes(user.email) },
-  tenant: {
-    id: current.tenantId, name: current.tenantName, role: current.role, unitId: current.unitId,
-    customerPath: customerPath(current.tenantId, current.unitId ?? MAIN_UNIT),
-  },
-  tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role, unitId: m.unitId })),
-});
+/** Subscription as the team sees it: the payment link and the price only for owners. */
+const billingView = (m: Membership, platform: boolean) => {
+  const { billing } = m;
+  const blocked = billing.blocked && !platform;
+  const base = { paidUntil: billing.paidUntil, daysLeft: billing.daysLeft, blocked };
+  return m.role === "owner" ? { ...base, plan: billing.plan, planPrice: billing.planPrice, paymentUrl: billing.paymentUrl } : base;
+};
+const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => {
+  const platform = platformAdminEmails().includes(user.email);
+  return {
+    user: { email: user.email, mustChangePassword: user.mustChangePassword === true, platformAdmin: platform },
+    tenant: {
+      id: current.tenantId, name: current.tenantName, role: current.role, unitId: current.unitId,
+      customerPath: customerPath(current.tenantId, current.unitId ?? MAIN_UNIT),
+      billing: billingView(current, platform),
+    },
+    tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role, unitId: m.unitId, blocked: m.billing.blocked && !platform })),
+  };
+};
 
 app.post<{ Body: { email?: unknown; password?: unknown } }>("/api/v1/auth/login", async (request, reply) => {
   const email = typeof request.body?.email === "string" ? normalizeEmail(request.body.email) : "";
@@ -721,8 +746,9 @@ app.post<{ Body: { tenantId?: unknown; unitId?: unknown } }>("/api/public/v1/ses
   const unitId = isBlank(request.body?.unitId) ? MAIN_UNIT : unitFrom(request.body?.unitId);
   if (!tenantId || !unitId) return reply.code(400).send({ error: "invalid_tenant", message: "Link de atendimento inválido." });
   const { store } = await getServices();
-  const [tenant, unit] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, unitId)]);
+  const [tenant, unit, billing] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, unitId), store.getBilling(tenantId)]);
   if (!tenant || !unit) return reply.code(404).send({ error: "tenant_not_found", message: "Link de atendimento inválido ou desativado." });
+  if (billing?.blocked) return reply.code(403).send({ error: "tenant_suspended", message: SUSPENDED_MESSAGE, tenant: publicTenant(tenant) });
   const current = parseCookies(request.headers.cookie)[COOKIE.customer];
   if (current) {
     const session = await store.getCustomerSession(sha256(current));
@@ -746,22 +772,26 @@ app.get<{ Querystring: { unitId?: string } }>("/api/v1/boxes", async (request, r
 });
 /** Price in reais, up to 1 million, with cents; null or absent when not filled in. */
 const validPrice = (value: unknown) => value === undefined || value === null || (typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1_000_000);
-/** Free boxes of a size: a whole number up to 10 000; null or absent when the unit does not track it. */
-const validFreeCount = (value: unknown) => value === undefined || value === null || (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10_000);
+/** Boxes of a size (total or free): a whole number up to 10 000; null or absent when the unit does not track it. */
+const validCount = (value: unknown) => value === undefined || value === null || (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10_000);
+const moreFreeThanTotal = (box: BoxInput) => typeof box.freeCount === "number" && typeof box.totalCount === "number" && box.freeCount > box.totalCount;
 app.put<{ Body: { tenantId?: string; unitId?: unknown; boxes?: BoxInput[] } }>("/api/v1/boxes", async (request, reply) => {
   const principal = await operator(request, reply);
   const boxes = request.body?.boxes;
   if (!Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
     !box || typeof box.id !== "string" || !box.id || typeof box.label !== "string" || !box.label || typeof box.available !== "boolean" ||
     [box.usableLengthM, box.usableWidthM, box.usableHeightM, box.doorWidthM, box.doorHeightM].some((n) => !Number.isFinite(n) || n <= 0) ||
-    !validPrice(box.monthlyPrice) || !validFreeCount(box.freeCount)
-  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos, medidas maiores que zero, preço em reais e boxes livres em número inteiro (ou em branco)." });
+    !validPrice(box.monthlyPrice) || !validCount(box.freeCount) || !validCount(box.totalCount)
+  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos, medidas maiores que zero, preço em reais e quantidades de boxes em número inteiro (ou em branco)." });
+  const over = boxes.find(moreFreeThanTotal);
+  if (over) return reply.code(400).send({ error: "free_above_total", message: `${over.label}: há mais boxes livres (${over.freeCount}) do que o total (${over.totalCount}).` });
   // Only the known fields are stored: anything else sent with a box would end up in estimates.
   const clean = boxes.map((box) => ({
     id: box.id, label: box.label, usableLengthM: box.usableLengthM, usableWidthM: box.usableWidthM, usableHeightM: box.usableHeightM,
     doorWidthM: box.doorWidthM, doorHeightM: box.doorHeightM, available: box.available,
     monthlyPrice: typeof box.monthlyPrice === "number" ? Math.round(box.monthlyPrice * 100) / 100 : null,
     freeCount: typeof box.freeCount === "number" ? box.freeCount : null,
+    totalCount: typeof box.totalCount === "number" ? box.totalCount : null,
   }));
   const { store } = await getServices();
   const unit = await operatorUnit(store, principal, request.body?.unitId);
@@ -1189,9 +1219,9 @@ app.post<{ Body: UnitInput }>("/api/v1/units", async (request, reply) => {
     if (id !== MAIN_UNIT && await store.createUnit(principal.tenantId, { id, ...fields })) created = id;
   }
   if (!created) return reply.code(409).send({ error: "unit_exists", message: "Já existe uma unidade com este nome. Use outro nome." });
-  // A new filial starts with the matriz's box sizes and prices; the free counts are filled in by the team.
+  // A new filial starts with the matriz's box sizes and prices; the counts (total and free) are filled in by the team.
   const mainBoxes = await store.getPricedBoxes(principal.tenantId, MAIN_UNIT);
-  await store.saveBoxes(principal.tenantId, created, mainBoxes.map((box) => ({ ...box, freeCount: null })));
+  await store.saveBoxes(principal.tenantId, created, mainBoxes.map((box) => ({ ...box, freeCount: null, totalCount: null })));
   request.log.info({ tenantId: principal.tenantId, unitId: created }, "unit created");
   return reply.code(201).send(unitBody(principal.tenantId, (await store.getUnit(principal.tenantId, created))!));
 });
@@ -1232,8 +1262,41 @@ app.get("/api/v1/admin/tenants", async (request, reply) => {
   return { tenants: tenants.map((tenant) => ({ ...tenant, customerPath: customerPath(tenant.id) })) };
 });
 
-app.post<{ Body: { name?: unknown; id?: unknown; ownerEmail?: unknown } }>("/api/v1/admin/tenants", async (request, reply) => {
+const PLANS = ["essencial", "profissional", "rede", "cortesia"] as const;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const validDate = (value: string) => DATE_RE.test(value) && !Number.isNaN(Date.parse(value + "T12:00:00Z")) && new Date(value + "T12:00:00Z").toISOString().startsWith(value);
+interface BillingInput { plan?: unknown; planPrice?: unknown; paymentUrl?: unknown; paidUntil?: unknown }
+/** Reads the billing fields sent: undefined keeps the stored value, null or "" clears it. */
+function billingFields(body: BillingInput | undefined): { error: string; message: string } | { plan?: string | null; planPrice?: number | null; paymentUrl?: string | null; paidUntil?: string | null } {
+  const out: { plan?: string | null; planPrice?: number | null; paymentUrl?: string | null; paidUntil?: string | null } = {};
+  const b = body ?? {};
+  if (b.plan !== undefined) {
+    if (isBlank(b.plan)) out.plan = null;
+    else if (typeof b.plan === "string" && (PLANS as readonly string[]).includes(b.plan)) out.plan = b.plan;
+    else return { error: "invalid_plan", message: "Plano inválido. Use Essencial, Profissional, Rede ou Cortesia." };
+  }
+  if (b.planPrice !== undefined) {
+    if (b.planPrice === null || b.planPrice === "") out.planPrice = null;
+    else if (validPrice(b.planPrice)) out.planPrice = Math.round((b.planPrice as number) * 100) / 100;
+    else return { error: "invalid_plan_price", message: "Informe a mensalidade em reais (ex.: 297)." };
+  }
+  if (b.paymentUrl !== undefined) {
+    if (isBlank(b.paymentUrl)) out.paymentUrl = null;
+    else if (typeof b.paymentUrl === "string" && b.paymentUrl.length <= 500 && /^https:\/\/[^\s<>"']+$/.test(b.paymentUrl.trim())) out.paymentUrl = b.paymentUrl.trim();
+    else return { error: "invalid_payment_url", message: "O link de pagamento precisa começar com https:// (ex.: o link do Mercado Pago)." };
+  }
+  if (b.paidUntil !== undefined) {
+    if (isBlank(b.paidUntil)) out.paidUntil = null;
+    else if (typeof b.paidUntil === "string" && validDate(b.paidUntil)) out.paidUntil = b.paidUntil;
+    else return { error: "invalid_due_date", message: "Data de vencimento inválida." };
+  }
+  return out;
+}
+
+app.post<{ Body: { name?: unknown; id?: unknown; ownerEmail?: unknown } & BillingInput }>("/api/v1/admin/tenants", async (request, reply) => {
   const principal = await platformAdmin(request, reply);
+  const billing = billingFields(request.body);
+  if ("error" in billing) return reply.code(400).send(billing);
   const name = personName(request.body?.name);
   if (name.length < 2 || name.length > 80) return reply.code(400).send({ error: "invalid_name", message: "Informe o nome da empresa (2 a 80 caracteres)." });
   const id = isBlank(request.body?.id) ? slugOf(name) : tenantFrom(request.body?.id);
@@ -1251,11 +1314,48 @@ app.post<{ Body: { name?: unknown; id?: unknown; ownerEmail?: unknown } }>("/api
   const created = await admin.createUser(ownerEmail, password);
   const userId = created?.id ?? await admin.findUserId(ownerEmail);
   await store.addMember(id, ownerEmail, "owner", userId);
+  if (Object.keys(billing).length > 0) {
+    await store.setBilling(id, { plan: billing.plan ?? null, planPrice: billing.planPrice ?? null, paymentUrl: billing.paymentUrl ?? null, paidUntil: billing.paidUntil ?? null });
+  }
   request.log.info({ tenantId: id, account: created ? "created" : "existing" }, "tenant created");
   return reply.code(201).send({
-    tenant: { id, name, customerPath: customerPath(id) },
+    tenant: { id, name, customerPath: customerPath(id), billing: await store.getBilling(id) },
     owner: { email: ownerEmail, account: created ? "created" : "existing", ...(created ? { temporaryPassword: password } : {}) },
   });
+});
+
+// Subscription of a company (manual for now: the payment link is a recurring Mercado Pago plan, and the
+// platform admin records each payment; the day after the due date, unpaid, the company is blocked).
+app.patch<{ Params: { id: string }; Body: BillingInput }>("/api/v1/admin/tenants/:id", async (request, reply) => {
+  await platformAdmin(request, reply);
+  const fields = billingFields(request.body);
+  if ("error" in fields) return reply.code(400).send(fields);
+  const { store } = await getServices();
+  const tenantId = tenantFrom(request.params.id);
+  const current = tenantId ? await store.getBilling(tenantId) : undefined;
+  if (!tenantId || !current) return reply.code(404).send({ error: "tenant_not_found", message: "Empresa não encontrada." });
+  await store.setBilling(tenantId, {
+    plan: fields.plan !== undefined ? fields.plan : current.plan,
+    planPrice: fields.planPrice !== undefined ? fields.planPrice : current.planPrice,
+    paymentUrl: fields.paymentUrl !== undefined ? fields.paymentUrl : current.paymentUrl,
+    paidUntil: fields.paidUntil !== undefined ? fields.paidUntil : current.paidUntil,
+  });
+  request.log.info({ tenantId }, "tenant billing updated");
+  return { id: tenantId, billing: await store.getBilling(tenantId) };
+});
+
+app.post<{ Params: { id: string }; Body: { months?: unknown } }>("/api/v1/admin/tenants/:id/payments", async (request, reply) => {
+  await platformAdmin(request, reply);
+  const months = request.body?.months ?? 1;
+  if (!Number.isInteger(months) || (months as number) < 1 || (months as number) > 24) {
+    return reply.code(400).send({ error: "invalid_months", message: "Informe quantos meses foram pagos (1 a 24)." });
+  }
+  const { store } = await getServices();
+  const tenantId = tenantFrom(request.params.id);
+  if (!tenantId || !await store.getBilling(tenantId)) return reply.code(404).send({ error: "tenant_not_found", message: "Empresa não encontrada." });
+  await store.recordPayment(tenantId, months as number);
+  request.log.info({ tenantId, months }, "tenant payment recorded");
+  return { id: tenantId, billing: await store.getBilling(tenantId) };
 });
 
 // Privacy policy page (/privacidade/ or /privacidade/?empresa=<operação>): only data meant to be public.

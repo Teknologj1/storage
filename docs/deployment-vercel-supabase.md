@@ -90,7 +90,7 @@ Só o primeiro dono é cadastrado à mão. O resto da equipe é cadastrado pelo 
 3. Entre no portal com o e-mail e a senha. Para sair, use **Sair** no topo.
 4. Para cadastrar a equipe, abra **Equipe** no menu, informe o e-mail e o papel (**Operador** ou **Dono**) e clique em **Adicionar à equipe**. O Boxly cria a conta no Supabase Auth e mostra uma **senha temporária**, junto com uma mensagem pronta para copiar ou enviar por WhatsApp ou e-mail. A senha aparece só nessa hora. Não é preciso abrir o Supabase.
 5. No primeiro acesso, a pessoa entra com a senha temporária e é levada a **Minha conta** para criar uma senha própria. Até fazer isso, ela não acessa mais nada.
-6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Abrir página do cliente**.
+6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O rodapé do menu (no celular, **Mais**) também tem **Abrir página do cliente**.
 
 No menu **Equipe**, o dono também pode:
 
@@ -106,6 +106,7 @@ Como funciona:
 - A operação de cada requisição vem do login (tabela `tenant_members`), nunca só de um parâmetro. Um operador não vê catálogo, estimativas nem auditoria de outra operação.
 - As contas da equipe são criadas pela API com a Admin API do Supabase Auth, usando `SUPABASE_SECRET_KEY` (ou a `service_role`). A conta já nasce confirmada; o aviso de senha temporária fica em `app_metadata`, que só a chave do servidor altera.
 - Empresas e unidades: cada empresa cliente é uma operação separada (`tenants`), com donos, equipe, unidades, catálogo, estimativas e cotações próprios. Quem está em `PLATFORM_ADMIN_EMAILS` (ou, sem ela, em `OWNER_EMAILS`) cria empresas no menu **Empresas** (`/api/v1/admin/tenants`), já com o login do primeiro dono. Dentro de uma empresa, a tabela `tenant_units` guarda a matriz e as filiais; uma pessoa ligada a uma filial (`tenant_members.unit_id`) só vê os dados dela.
+- Cobrança: no menu **Empresas**, cada empresa tem plano, mensalidade, link de pagamento (assinatura do Mercado Pago) e vencimento. No dia seguinte ao vencimento sem pagamento registrado, o painel e o link dos clientes daquela empresa ficam bloqueados até a administração clicar em **Pagamento recebido**. Sem vencimento, a empresa não é bloqueada. Não há variável nova: as colunas entram sozinhas no banco ao iniciar a API.
 - Retirar um e-mail de `OWNER_EMAILS` não remove o acesso já concedido. Depois do Redeploy, outro dono pode removê-lo pelo menu **Equipe**.
 - Cada visitante da página pública recebe uma sessão de atendimento de 24 horas, que só enxerga as fotos e estimativas criadas nela. O operador vê todas no histórico.
 - Limites: 8 tentativas de login por e-mail e 20 por endereço a cada 15 minutos; por sessão de cliente, 60 imagens, 6 estimativas e 5 pedidos de cotação por hora (por endereço, 20 estimativas e 20 pedidos por hora; por pessoa da equipe, 400 imagens e 60 estimativas); e no máximo `DAILY_ESTIMATE_LIMIT` estimativas por operação em 24 horas (padrão 200), o que também limita o custo com IA.

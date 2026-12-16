@@ -85,7 +85,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.8.0"`, depois do merge de empresas e unidades.
+- `"version":"0.9.0"`, depois do merge do total de boxes e da cobrança.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -113,6 +113,8 @@ O Boxly manda dois e-mails: o **aviso de cotação nova** para a equipe e o **li
 
 Entre com o seu e-mail e a sua senha.
 
+O menu tem dois grupos: **Atendimento** (Visão geral, Cotações, Estimar para um cliente, Histórico) e **Configuração** (Catálogo de boxes, Unidades, Equipe, Operação). **Empresas** aparece só para a administração da Boxly. **Minha conta** e **Abrir página do cliente** ficam no rodapé do menu. No celular, a barra de baixo tem Início, Cotações, Estimar e Boxes; o resto fica em **Mais**.
+
 ### 3.1 Operação
 
 1. Preencha o **nome** que o cliente vê (por exemplo "Guarda Bem Self Storage") e o **WhatsApp** que recebe as cotações.
@@ -132,7 +134,8 @@ Passos:
 
 1. Cadastre os boxes reais em **Adicionar box**. A área e o volume aparecem antes de salvar.
 2. Depois de cadastrar os reais, remova os boxes de exemplo (Box P, M e G) com **Remover**. O catálogo precisa ter pelo menos um box.
-3. Em **Boxes livres deste tamanho**, informe quantos boxes daquele tamanho estão vagos. Com **0**, o tamanho deixa de ser indicado e o Boxly sugere o próximo que caiba. Use **−1** quando alugar e **+1** quando um box vagar; ao marcar uma cotação como **Fechada**, o painel oferece dar baixa de 1 box do tamanho indicado. Em branco, a quantidade não é controlada e vale só **Pausar**.
+3. Em **Total de boxes deste tamanho**, informe quantos boxes daquele tamanho a unidade tem, e em **Boxes livres deste tamanho**, quantos estão vagos (nunca mais que o total). Com **0** livres, o tamanho deixa de ser indicado e o Boxly sugere o próximo que caiba. Use **−1** quando alugar e **+1** quando um box vagar (o **+1** para no total); ao marcar uma cotação como **Fechada**, o painel oferece dar baixa de 1 box do tamanho indicado. Em branco, a quantidade não é controlada e vale só **Pausar**.
+   - No alto do catálogo, **Ocupação** soma a unidade: boxes no total, livres, alugados e a taxa de ocupação. Só entram os tamanhos com total e livres preenchidos. A **Visão geral** mostra "X de Y boxes livres".
 4. Use **Pausar** para tirar um tamanho da indicação de vez (reforma, por exemplo), mesmo com boxes livres.
 5. Em **Preço por mês (R$)**, informe o valor de cada box. Só a equipe vê: o preço aparece no catálogo, na estimativa e na cotação, e nunca na página do cliente. Para mudar uma medida ou o preço, use **Editar**.
 
@@ -169,7 +172,27 @@ Quem está em `PLATFORM_ADMIN_EMAILS` (ou, sem ela, em `OWNER_EMAILS`) vê o men
 2. Clique em **Criar empresa**. O Boxly cria a empresa com a matriz e o catálogo de exemplo, cria o login do dono e mostra uma mensagem com o endereço, o e-mail, a **senha temporária** e o link dos clientes. Copie e envie ao dono: a senha aparece só nessa hora.
 3. O dono entra, cria a própria senha e preenche Operação, Catálogo, Unidades e Equipe da empresa dele. Cada empresa só vê os próprios dados.
 
-A lista mostra os donos, o tamanho da equipe, as unidades e as estimativas e cotações dos últimos 30 dias de cada empresa.
+A lista mostra os donos, o plano e a situação da cobrança, as estimativas do mês (comparadas com a franquia do plano), as cotações dos últimos 30 dias, a equipe e as unidades de cada empresa.
+
+### 3.7 Cobrança das empresas (manual, por enquanto)
+
+Planos aprovados: **Essencial** R$ 297 (1 unidade, 3 pessoas, 150 estimativas/mês), **Profissional** R$ 497 (até 3 unidades, 10 pessoas, 400/mês) e **Rede** a partir de R$ 897 (4 ou mais unidades, equipe ilimitada, 1.000/mês). **Cortesia** serve para parceiros e testes.
+
+No começo, o pagamento não passa pelo Boxly:
+
+1. No Mercado Pago, crie um **plano de assinatura** para cada valor e copie o link de pagamento.
+2. Ao criar a empresa (ou em **Cobrança**, na lista), escolha o plano, confira a mensalidade (vem preenchida pelo plano), cole o **link de pagamento** e informe o **primeiro vencimento**. O link vai junto na mensagem com o acesso do dono.
+3. Quando o pagamento cair no Mercado Pago, clique em **Pagamento recebido** na linha da empresa e informe quantos meses foram pagos (1 no mensal, 12 no anual). O vencimento avança esses meses: pago em dia, mantém o mesmo dia do mês; pago com atraso, conta a partir de hoje.
+
+O que acontece com o vencimento (horário de Brasília):
+
+| Quando | O que a empresa vê |
+| --- | --- |
+| De 5 dias antes até o dia do vencimento | O dono vê um aviso no topo do painel, com o botão **Pagar mensalidade**. |
+| A partir do dia seguinte ao vencimento, sem pagamento registrado | O painel abre na tela **Acesso suspenso**, com **Pagar agora** (o link) e **Já paguei, verificar**. Operadores veem o aviso para falar com o dono. O link de atendimento dos clientes mostra "Atendimento online indisponível" e o WhatsApp da empresa. |
+| Pagamento registrado em **Pagamento recebido** | Tudo volta na hora. O dono clica em **Já paguei, verificar** ou recarrega a página. |
+
+Sem vencimento preenchido, a empresa não é cobrada nem bloqueada (é o caso da sua própria operação). A franquia de estimativas não bloqueia nada: o excedente aparece em vermelho na lista para você cobrar o extra.
 
 ## 4. Teste completo pelo celular
 
