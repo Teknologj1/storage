@@ -45,6 +45,12 @@ CREATE TABLE IF NOT EXISTS quote_requests (
   UNIQUE (tenant_id, code)
 );
 CREATE INDEX IF NOT EXISTS quote_requests_tenant_created_idx ON quote_requests(tenant_id, created_at DESC);
+-- Units of a company: the main one (matriz) and its branches (filiais). Boxes, estimates and team members belong to one.
+CREATE TABLE IF NOT EXISTS tenant_units (
+  tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, id text NOT NULL, name text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('matriz', 'filial')), whatsapp text, created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
 -- Password reset links sent by e-mail: only the token's hash is kept; each link works once, for 1 hour.
 CREATE TABLE IF NOT EXISTS password_resets (
   token_hash char(64) PRIMARY KEY, email text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
@@ -90,11 +96,32 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'notify_emails' AND NOT attisdropped) THEN
     ALTER TABLE tenants ADD COLUMN notify_emails text[];
   END IF;
+  -- Units: everything that existed before belongs to the matriz. A member with no unit sees the whole company.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenant_members') AND attname = 'unit_id' AND NOT attisdropped) THEN
+    ALTER TABLE tenant_members ADD COLUMN unit_id text;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('estimates') AND attname = 'unit_id' AND NOT attisdropped) THEN
+    ALTER TABLE estimates ADD COLUMN unit_id text NOT NULL DEFAULT 'matriz';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('customer_sessions') AND attname = 'unit_id' AND NOT attisdropped) THEN
+    ALTER TABLE customer_sessions ADD COLUMN unit_id text NOT NULL DEFAULT 'matriz';
+  END IF;
+  -- Each unit has its own catalog: the same box ID can exist in two units.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('storage_boxes') AND attname = 'unit_id' AND NOT attisdropped) THEN
+    ALTER TABLE storage_boxes ADD COLUMN unit_id text NOT NULL DEFAULT 'matriz';
+    ALTER TABLE storage_boxes DROP CONSTRAINT IF EXISTS storage_boxes_pkey;
+    ALTER TABLE storage_boxes ADD PRIMARY KEY (tenant_id, unit_id, box_id);
+  END IF;
+  -- Boxes of this size free right now; null when the company does not track it (only Pausar/Ativar counts).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('storage_boxes') AND attname = 'free_count' AND NOT attisdropped) THEN
+    ALTER TABLE storage_boxes ADD COLUMN free_count integer CHECK (free_count >= 0);
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
-  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets'] LOOP
+  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets', 'tenant_units'] LOOP
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(t)) THEN
       EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     END IF;
   END LOOP;
 END $$;
+INSERT INTO tenant_units(tenant_id, id, name, kind) SELECT id, 'matriz', 'Matriz', 'matriz' FROM tenants ON CONFLICT DO NOTHING;

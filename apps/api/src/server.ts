@@ -10,9 +10,9 @@ import type { AuditEvent, AuditEventType } from "@espaco/audit";
 import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
 import { DEMO_BOXES } from "./demo-catalog.js";
 import { emailConfigured, passwordResetEmail, publicAppUrl, quoteNoticeEmail, sendEmail } from "./mailer.js";
-import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, postgresPoolConfig, readEnv, visionMode, visionProviderLooksLikeKey } from "./config.js";
+import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, platformAdminEmails, postgresPoolConfig, readEnv, visionMode, visionProviderLooksLikeKey } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
-import { PostgresStore, QUOTE_STATUSES, type EstimateRecord, type Membership, type QuoteStatus, type TenantRecord } from "./persistence.js";
+import { MAIN_UNIT, PostgresStore, QUOTE_STATUSES, type BoxInput, type EstimateRecord, type Membership, type QuoteRecord, type QuoteStatus, type TenantRecord, type UnitRecord } from "./persistence.js";
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
@@ -28,6 +28,7 @@ const CUSTOMER_SESSION_HOURS = 24;
 const REFRESH_COOKIE_SECONDS = 30 * 24 * 3600;
 const DEFAULT_DAILY_ESTIMATE_LIMIT = 200;
 const TENANT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const UNIT_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STARTUP_RETRY_MS = 5_000;
 
@@ -176,7 +177,7 @@ async function createServices(): Promise<Services> {
     await store.migrate(SCHEMA_SQL);
     await store.ensureTenant(DEMO_TENANT, DEMO_TENANT_NAME);
     for (const email of ownerEmails()) await store.ensureMember(DEMO_TENANT, email, "owner");
-    if ((await store.getBoxes(DEMO_TENANT)).length === 0) await store.saveBoxes(DEMO_TENANT, DEMO_BOXES);
+    if ((await store.getBoxes(DEMO_TENANT, MAIN_UNIT)).length === 0) await store.saveBoxes(DEMO_TENANT, MAIN_UNIT, DEMO_BOXES);
   } catch (error) {
     await store.close().catch(() => undefined);
     throw describeDatabaseError(error);
@@ -226,12 +227,21 @@ export async function runCleanup(services: Services): Promise<{ deleted: number;
 function tenantFrom(value: unknown): string | undefined {
   return typeof value === "string" && TENANT_RE.test(value) ? value : undefined;
 }
+const unitFrom = (value: unknown) => typeof value === "string" && UNIT_RE.test(value) ? value : undefined;
+const isBlank = (value: unknown) => value === undefined || value === null || value === "";
+
+/** ID made from a name, for a new company or unit: "Filial Centro – SP" → "filial-centro-sp". */
+export function slugOf(name: string, max = 40): string {
+  return name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "");
+}
 
 // ---------------------------------------------------------------------------
 // Who is calling: an operator (Supabase Auth login, cookie) or a customer (public page session, cookie).
 // The tenant always comes from that identity, never from the request alone.
-export interface OperatorPrincipal { kind: "operator"; tenantId: string; role: Membership["role"]; user: AuthUser; memberships: Membership[] }
-export interface CustomerPrincipal { kind: "customer"; tenantId: string; sessionId: string }
+/** unitId: the only unit (filial) an operator may see; null for owners and matriz staff, who see the whole company. */
+export interface OperatorPrincipal { kind: "operator"; tenantId: string; role: Membership["role"]; unitId: string | null; user: AuthUser; memberships: Membership[] }
+export interface CustomerPrincipal { kind: "customer"; tenantId: string; unitId: string; sessionId: string }
 type Principal = OperatorPrincipal | CustomerPrincipal;
 type Resolver = (request: FastifyRequest, reply: FastifyReply) => Promise<Principal>;
 
@@ -282,13 +292,13 @@ const noAccessMessage = (email: string) => ownerEmails().length === 0
   ? `Senha correta, mas a variável OWNER_EMAILS não está configurada no servidor. Cadastre ${email} em OWNER_EMAILS na Vercel e faça Redeploy.`
   : `Senha correta, mas ${email} ainda não tem acesso a nenhuma operação. Peça a um dono para incluir você no menu Equipe. Se você é o primeiro dono, inclua este e-mail em OWNER_EMAILS na Vercel e faça Redeploy.`;
 
-/** Signed in and member of an operation, even if a temporary password still has to be replaced. */
-export const signedInOperator = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
+/** Signed in with Supabase Auth (any account). */
+async function signedInUser(request: FastifyRequest, reply: FastifyReply): Promise<AuthUser> {
   const cookies = parseCookies(request.headers.cookie);
   const accessToken = cookies[COOKIE.access];
   const refreshToken = cookies[COOKIE.refresh];
   if (!accessToken && !refreshToken) throw new HttpError(401, "auth_required", "Entre com seu e-mail e senha para continuar.");
-  const { store, auth } = await getServices();
+  const { auth } = await getServices();
   let user: AuthUser | undefined;
   if (accessToken) {
     const secondsLeft = jwtSecondsLeft(accessToken);
@@ -305,12 +315,19 @@ export const signedInOperator = async (request: FastifyRequest, reply: FastifyRe
     clearSessionCookies(request, reply);
     throw new HttpError(401, "session_expired", "Sua sessão expirou. Entre novamente.");
   }
+  return user;
+}
+
+/** Signed in and member of an operation, even if a temporary password still has to be replaced. */
+export const signedInOperator = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
+  const user = await signedInUser(request, reply);
+  const { store } = await getServices();
   const memberships = await store.listMemberships(user.email);
   if (memberships.length === 0) throw new HttpError(403, "no_tenant_access", noAccessMessage(user.email));
   const requested = requestedTenant(request);
   const membership = requested ? memberships.find((m) => m.tenantId === requested) : memberships[0];
   if (!membership) throw new HttpError(403, "tenant_forbidden", "Você não tem acesso a esta operação.");
-  return { kind: "operator", tenantId: membership.tenantId, role: membership.role, user, memberships };
+  return { kind: "operator", tenantId: membership.tenantId, role: membership.role, unitId: membership.unitId, user, memberships };
 };
 
 /** An operator ready to work: someone who signed in with a temporary password must choose their own first. */
@@ -335,8 +352,39 @@ export const customer: Resolver = async (request) => {
   const { store } = await getServices();
   const session = await store.getCustomerSession(sha256(token));
   if (!session) throw new HttpError(401, "customer_session_expired", "Sua sessão de atendimento expirou. Recarregue a página para começar de novo.");
-  return { kind: "customer", tenantId: session.tenantId, sessionId: session.sessionId };
+  return { kind: "customer", tenantId: session.tenantId, unitId: session.unitId, sessionId: session.sessionId };
 };
+
+/** People who manage the platform: they create companies (Empresas menu). */
+const platformAdmin = async (request: FastifyRequest, reply: FastifyReply): Promise<OperatorPrincipal> => {
+  const principal = await operator(request, reply);
+  if (!platformAdminEmails().includes(principal.user.email)) throw new HttpError(403, "platform_admin_required", "Somente a administração da plataforma pode gerenciar empresas.");
+  return principal;
+};
+
+/** Customers see only their unit; filial staff only theirs; owners and matriz staff, every unit of the company. */
+const canSeeUnit = (principal: Principal, unitId: string) =>
+  principal.kind === "customer" ? principal.unitId === unitId : principal.unitId === null || principal.unitId === unitId;
+const unitNotFound = () => new HttpError(404, "unit_not_found", "Unidade não encontrada.");
+
+/** The unit an operator works on in this request: their own when tied to one, otherwise the one asked (the matriz by default). */
+async function operatorUnit(store: PostgresStore, principal: OperatorPrincipal, requested: unknown): Promise<UnitRecord> {
+  if (!isBlank(requested) && !unitFrom(requested)) throw new HttpError(400, "invalid_unit", "Unidade inválida.");
+  if (principal.unitId && !isBlank(requested) && requested !== principal.unitId) {
+    throw new HttpError(403, "unit_forbidden", "Você só tem acesso aos dados da sua unidade.");
+  }
+  const unit = await store.getUnit(principal.tenantId, principal.unitId ?? unitFrom(requested) ?? MAIN_UNIT);
+  if (!unit) throw unitNotFound();
+  return unit;
+}
+/** Unit filter of a list: forced to the person's own unit; null means every unit. */
+function listUnitFilter(principal: OperatorPrincipal, requested: unknown): string | null {
+  if (principal.unitId) return principal.unitId;
+  if (isBlank(requested)) return null;
+  const unitId = unitFrom(requested);
+  if (!unitId) throw new HttpError(400, "invalid_unit", "Unidade inválida.");
+  return unitId;
+}
 
 const actorKey = (principal: Principal) => principal.kind === "customer" ? "c:" + principal.sessionId : "u:" + principal.user.id;
 const notFound = () => new HttpError(404, "estimate_not_found", "Estimativa não encontrada.");
@@ -345,7 +393,7 @@ const notFound = () => new HttpError(404, "estimate_not_found", "Estimativa não
 async function findEstimate(store: PostgresStore, principal: Principal, id: string): Promise<EstimateRecord> {
   if (!UUID_RE.test(id)) throw notFound();
   const record = await store.getEstimate(principal.tenantId, id);
-  if (!record || (principal.kind === "customer" && record.customerSessionId !== principal.sessionId)) throw notFound();
+  if (!record || !canSeeUnit(principal, record.unitId) || (principal.kind === "customer" && record.customerSessionId !== principal.sessionId)) throw notFound();
   return record;
 }
 
@@ -391,11 +439,21 @@ app.get("/api/internal/cleanup", async (request, reply) => {
 // Operator login (Supabase Auth through the API; tokens stay in HttpOnly cookies)
 const LOGIN_LIMIT_MESSAGE = "Muitas tentativas de login. Aguarde 15 minutos e tente novamente.";
 /** Customer page address for an operation; the main operation also answers at plain /estimar/. */
-const customerPath = (tenantId: string) => tenantId === DEMO_TENANT ? "/estimar/" : `/estimar/?empresa=${encodeURIComponent(tenantId)}`;
+/** Customer page address for an operation and unit; the main operation's matriz also answers at plain /estimar/. */
+export function customerPath(tenantId: string, unitId: string = MAIN_UNIT): string {
+  const params = [
+    ...(tenantId === DEMO_TENANT ? [] : ["empresa=" + encodeURIComponent(tenantId)]),
+    ...(unitId === MAIN_UNIT ? [] : ["unidade=" + encodeURIComponent(unitId)]),
+  ];
+  return "/estimar/" + (params.length ? "?" + params.join("&") : "");
+}
 const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => ({
-  user: { email: user.email, mustChangePassword: user.mustChangePassword === true },
-  tenant: { id: current.tenantId, name: current.tenantName, role: current.role, customerPath: customerPath(current.tenantId) },
-  tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role })),
+  user: { email: user.email, mustChangePassword: user.mustChangePassword === true, platformAdmin: platformAdminEmails().includes(user.email) },
+  tenant: {
+    id: current.tenantId, name: current.tenantName, role: current.role, unitId: current.unitId,
+    customerPath: customerPath(current.tenantId, current.unitId ?? MAIN_UNIT),
+  },
+  tenants: memberships.map((m) => ({ id: m.tenantId, name: m.tenantName, role: m.role, unitId: m.unitId })),
 });
 
 app.post<{ Body: { email?: unknown; password?: unknown } }>("/api/v1/auth/login", async (request, reply) => {
@@ -535,6 +593,13 @@ app.post<{ Body: { currentPassword?: unknown; newPassword?: unknown } }>("/api/v
 const isConfiguredOwner = (tenantId: string, email: string) => tenantId === DEMO_TENANT && ownerEmails().includes(email);
 const ROLES: ReadonlyArray<Membership["role"]> = ["owner", "operator"];
 const roleFrom = (value: unknown) => ROLES.find((role) => role === value);
+/** Unit of a team member: null (or "matriz") means the whole company; a filial must exist. */
+async function memberUnitFrom(store: PostgresStore, tenantId: string, value: unknown): Promise<{ ok: true; unitId: string | null } | { ok: false }> {
+  if (isBlank(value) || value === MAIN_UNIT) return { ok: true, unitId: null };
+  const unitId = unitFrom(value);
+  return unitId && await store.getUnit(tenantId, unitId) ? { ok: true, unitId } : { ok: false };
+}
+const INVALID_MEMBER_UNIT = { error: "invalid_unit", message: "Escolha a unidade da pessoa: Matriz (vê todas) ou uma filial cadastrada." };
 
 async function teamMember(store: PostgresStore, principal: OperatorPrincipal, rawEmail: string, action: "change" | "remove" | "reset") {
   const email = normalizeEmail(rawEmail);
@@ -558,19 +623,22 @@ app.get("/api/v1/team", async (request, reply) => {
   return {
     canCreateAccounts: auth.admin !== undefined,
     members: members.map((m) => ({
-      email: m.email, role: m.role, createdAt: m.createdAt,
+      email: m.email, role: m.role, unitId: m.unitId, createdAt: m.createdAt,
       you: m.email === principal.user.email, protected: isConfiguredOwner(principal.tenantId, m.email),
     })),
   };
 });
 
-app.post<{ Body: { email?: unknown; role?: unknown } }>("/api/v1/team", async (request, reply) => {
+app.post<{ Body: { email?: unknown; role?: unknown; unitId?: unknown } }>("/api/v1/team", async (request, reply) => {
   const principal = await owner(request, reply);
   const email = typeof request.body?.email === "string" ? normalizeEmail(request.body.email) : "";
   const role = request.body?.role === undefined ? "operator" : roleFrom(request.body.role);
   if (!EMAIL_RE.test(email) || email.length > 254) return reply.code(400).send({ error: "invalid_email", message: "Informe um e-mail válido." });
   if (!role) return reply.code(400).send({ error: "invalid_role", message: "Escolha o papel: operador ou dono." });
   const { store, auth } = await getServices();
+  const unit = await memberUnitFrom(store, principal.tenantId, request.body?.unitId);
+  if (!unit.ok) return reply.code(400).send(INVALID_MEMBER_UNIT);
+  const unitId = role === "owner" ? null : unit.unitId;
   if (await store.getMember(principal.tenantId, email)) {
     return reply.code(409).send({ error: "member_exists", message: "Esta pessoa já faz parte da equipe." });
   }
@@ -579,24 +647,32 @@ app.post<{ Body: { email?: unknown; role?: unknown } }>("/api/v1/team", async (r
   const password = temporaryPassword();
   const created = await admin.createUser(email, password);
   const userId = created?.id ?? await admin.findUserId(email);
-  await store.addMember(principal.tenantId, email, role, userId);
-  request.log.info({ tenantId: principal.tenantId, role, account: created ? "created" : "existing" }, "team member added");
+  await store.addMember(principal.tenantId, email, role, userId, unitId);
+  request.log.info({ tenantId: principal.tenantId, role, unitId, account: created ? "created" : "existing" }, "team member added");
   // An account that already existed keeps its password: the person signs in as before.
   return reply.code(201).send({
-    member: { email, role, you: false, protected: false },
+    member: { email, role, unitId, you: false, protected: false },
     account: created ? "created" : "existing",
     ...(created ? { temporaryPassword: password } : {}),
   });
 });
 
-app.patch<{ Params: { email: string }; Body: { role?: unknown } }>("/api/v1/team/:email", async (request, reply) => {
+// Change the role and/or the unit; what is not sent stays as it is.
+app.patch<{ Params: { email: string }; Body: { role?: unknown; unitId?: unknown } }>("/api/v1/team/:email", async (request, reply) => {
   const principal = await owner(request, reply);
-  const role = roleFrom(request.body?.role);
-  if (!role) return reply.code(400).send({ error: "invalid_role", message: "Escolha o papel: operador ou dono." });
+  const body = request.body ?? {};
+  const requestedRole = body.role === undefined ? undefined : roleFrom(body.role);
+  if ((body.role !== undefined && !requestedRole) || (body.role === undefined && body.unitId === undefined)) {
+    return reply.code(400).send({ error: "invalid_role", message: "Escolha o papel: operador ou dono." });
+  }
   const { store } = await getServices();
   const member = await teamMember(store, principal, request.params.email, "change");
-  await store.setMemberRole(principal.tenantId, member.email, role);
-  return { member: { email: member.email, role, you: false, protected: false } };
+  const role = requestedRole ?? member.role;
+  const unit = body.unitId === undefined ? { ok: true as const, unitId: member.unitId } : await memberUnitFrom(store, principal.tenantId, body.unitId);
+  if (!unit.ok) return reply.code(400).send(INVALID_MEMBER_UNIT);
+  const unitId = role === "owner" ? null : unit.unitId;
+  await store.setMemberAccess(principal.tenantId, member.email, role, unitId);
+  return { member: { email: member.email, role, unitId, you: false, protected: false } };
 });
 
 app.delete<{ Params: { email: string } }>("/api/v1/team/:email", async (request, reply) => {
@@ -634,53 +710,77 @@ app.post<{ Params: { email: string } }>("/api/v1/team/:email/reset-password", as
 const publicTenant = ({ notifyEmails: _notice, ...tenant }: TenantRecord) => tenant;
 
 // ---------------------------------------------------------------------------
-// Customer session for the public estimate page: /estimar/ (main operation) or /estimar/?empresa=<tenant>
-app.post<{ Body: { tenantId?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
+/** What the customer page shows about a unit (a filial may have its own WhatsApp). */
+const publicUnit = (unit: UnitRecord) => ({ id: unit.id, name: unit.name, kind: unit.kind });
+
+// Customer session for the public estimate page: /estimar/ (main operation), /estimar/?empresa=<tenant>
+// and, for a filial, &unidade=<unit>. Estimates of the session belong to that unit (its catalog and its team).
+app.post<{ Body: { tenantId?: unknown; unitId?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
   const requested = request.body?.tenantId;
-  const tenantId = requested === undefined || requested === null || requested === "" ? DEMO_TENANT : tenantFrom(requested);
-  if (!tenantId) return reply.code(400).send({ error: "invalid_tenant", message: "Link de atendimento inválido." });
+  const tenantId = isBlank(requested) ? DEMO_TENANT : tenantFrom(requested);
+  const unitId = isBlank(request.body?.unitId) ? MAIN_UNIT : unitFrom(request.body?.unitId);
+  if (!tenantId || !unitId) return reply.code(400).send({ error: "invalid_tenant", message: "Link de atendimento inválido." });
   const { store } = await getServices();
-  const tenant = await store.getTenant(tenantId);
-  if (!tenant) return reply.code(404).send({ error: "tenant_not_found", message: "Link de atendimento inválido ou desativado." });
+  const [tenant, unit] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, unitId)]);
+  if (!tenant || !unit) return reply.code(404).send({ error: "tenant_not_found", message: "Link de atendimento inválido ou desativado." });
   const current = parseCookies(request.headers.cookie)[COOKIE.customer];
   if (current) {
     const session = await store.getCustomerSession(sha256(current));
-    if (session?.tenantId === tenantId) return { tenant: publicTenant(tenant), expiresAt: session.expiresAt };
+    if (session?.tenantId === tenantId && session.unitId === unitId) return { tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: session.expiresAt };
   }
   await limit(store, "session-ip:" + clientIp(request), 30, 3600, "Muitos atendimentos iniciados a partir desta rede. Aguarde alguns minutos e tente novamente.");
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_HOURS * 3600 * 1000);
-  await store.createCustomerSession({ id: randomUUID(), tenantId, tokenHash: sha256(token), expiresAt });
+  await store.createCustomerSession({ id: randomUUID(), tenantId, unitId, tokenHash: sha256(token), expiresAt });
   reply.header("set-cookie", serializeCookie(COOKIE.customer, token, { maxAge: CUSTOMER_SESSION_HOURS * 3600, secure: secureCookies(request) }));
-  return reply.code(201).send({ tenant: publicTenant(tenant), expiresAt: expiresAt.toISOString() });
+  return reply.code(201).send({ tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: expiresAt.toISOString() });
 });
 
 // ---------------------------------------------------------------------------
-// Catalog (operators)
-app.get("/api/v1/boxes", async (request, reply) => {
+// Catalog (operators): one per unit, with the price and, optionally, how many boxes of each size are free.
+app.get<{ Querystring: { unitId?: string } }>("/api/v1/boxes", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store } = await getServices();
-  return store.getPricedBoxes(principal.tenantId);
+  const unit = await operatorUnit(store, principal, request.query?.unitId);
+  return store.getPricedBoxes(principal.tenantId, unit.id);
 });
 /** Price in reais, up to 1 million, with cents; null or absent when not filled in. */
 const validPrice = (value: unknown) => value === undefined || value === null || (typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1_000_000);
-app.put<{ Body: { tenantId?: string; boxes?: Array<StorageBox & { monthlyPrice?: number | null }> } }>("/api/v1/boxes", async (request, reply) => {
+/** Free boxes of a size: a whole number up to 10 000; null or absent when the unit does not track it. */
+const validFreeCount = (value: unknown) => value === undefined || value === null || (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10_000);
+app.put<{ Body: { tenantId?: string; unitId?: unknown; boxes?: BoxInput[] } }>("/api/v1/boxes", async (request, reply) => {
   const principal = await operator(request, reply);
   const boxes = request.body?.boxes;
   if (!Array.isArray(boxes) || boxes.length === 0 || boxes.some((box) =>
     !box || typeof box.id !== "string" || !box.id || typeof box.label !== "string" || !box.label || typeof box.available !== "boolean" ||
     [box.usableLengthM, box.usableWidthM, box.usableHeightM, box.doorWidthM, box.doorHeightM].some((n) => !Number.isFinite(n) || n <= 0) ||
-    !validPrice(box.monthlyPrice)
-  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos, medidas maiores que zero e preço em reais (ou em branco)." });
+    !validPrice(box.monthlyPrice) || !validFreeCount(box.freeCount)
+  ) || new Set(boxes.map((box) => box.id)).size !== boxes.length) return reply.code(400).send({ error: "invalid_box_catalog", message: "Catálogo inválido: use IDs únicos, nomes preenchidos, medidas maiores que zero, preço em reais e boxes livres em número inteiro (ou em branco)." });
   // Only the known fields are stored: anything else sent with a box would end up in estimates.
   const clean = boxes.map((box) => ({
     id: box.id, label: box.label, usableLengthM: box.usableLengthM, usableWidthM: box.usableWidthM, usableHeightM: box.usableHeightM,
     doorWidthM: box.doorWidthM, doorHeightM: box.doorHeightM, available: box.available,
     monthlyPrice: typeof box.monthlyPrice === "number" ? Math.round(box.monthlyPrice * 100) / 100 : null,
+    freeCount: typeof box.freeCount === "number" ? box.freeCount : null,
   }));
   const { store } = await getServices();
-  await store.saveBoxes(principal.tenantId, clean);
-  return { tenantId: principal.tenantId, boxes: await store.getPricedBoxes(principal.tenantId) };
+  const unit = await operatorUnit(store, principal, request.body?.unitId);
+  await store.saveBoxes(principal.tenantId, unit.id, clean);
+  return { tenantId: principal.tenantId, unitId: unit.id, boxes: await store.getPricedBoxes(principal.tenantId, unit.id) };
+});
+
+// A box was rented (delta -1) or vacated (+1): adjusts the free count of that size, when the unit tracks it.
+app.post<{ Body: { unitId?: unknown; boxId?: unknown; delta?: unknown } }>("/api/v1/boxes/stock", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { boxId, delta } = request.body ?? {};
+  if (typeof boxId !== "string" || !boxId || boxId.length > 80 || !Number.isInteger(delta) || delta === 0 || Math.abs(delta as number) > 100) {
+    return reply.code(400).send({ error: "invalid_stock_change", message: "Informe o box e quantos entram ou saem (número inteiro)." });
+  }
+  const { store } = await getServices();
+  const unit = await operatorUnit(store, principal, request.body?.unitId);
+  const freeCount = await store.adjustFreeCount(principal.tenantId, unit.id, boxId, delta as number);
+  if (freeCount === undefined) return reply.code(404).send({ error: "box_not_found", message: "Este box não está no catálogo da unidade." });
+  return { unitId: unit.id, boxId, freeCount, tracked: freeCount !== null };
 });
 
 // ---------------------------------------------------------------------------
@@ -744,6 +844,11 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
     }
     const tenantId = principal.tenantId;
     const { store, vision } = await getServices();
+    // The unit decides the catalog and who on the team sees the estimate.
+    const unit = principal.kind === "customer"
+      ? await store.getUnit(tenantId, principal.unitId)
+      : await operatorUnit(store, principal, (body as { unitId?: unknown }).unitId);
+    if (!unit) throw new HttpError(410, "unit_unavailable", "Este link de atendimento não está mais ativo. Fale com a empresa.");
     const limitMessage = "Limite de estimativas atingido. Aguarde e tente novamente.";
     if (principal.kind === "customer") {
       await limit(store, "estimate:" + actorKey(principal), 6, 3600, limitMessage);
@@ -772,7 +877,7 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
       warnings: ["Análise visual em andamento."],
     };
     await store.createEstimate({
-      estimateId, tenantId, customerSessionId: principal.kind === "customer" ? principal.sessionId : null,
+      estimateId, tenantId, unitId: unit.id, customerSessionId: principal.kind === "customer" ? principal.sessionId : null,
       analysis: initialAnalysis, result: initialResult, photoAssetIds: photos.map((photo) => photo.assetId),
     });
     await appendAudit(store, {
@@ -787,7 +892,7 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
       const startedAt = Date.now();
       const analysis = await vision.analyze({ tenantId, photos });
       const durationMs = Date.now() - startedAt;
-      const boxes = await store.getBoxes(tenantId);
+      const boxes = await store.getBoxes(tenantId, unit.id);
       const provisional = recommendBox(estimateId, analysis, boxes);
       const { recommendation: _notExposedBeforeReview, ...draft } = provisional;
       const result: EstimateResult = {
@@ -823,7 +928,7 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
     if (!validReviewItems(body)) return reply.code(400).send({ error: "invalid_review_items", message: "Revise os itens: quantidades devem ser números inteiros e as medidas, maiores que zero." });
     const items = body.map(reviewItem);
     const analysis = { ...record.analysis, items };
-    const boxes = await store.getBoxes(record.tenantId);
+    const boxes = await store.getBoxes(record.tenantId, record.unitId);
     const calculated = recommendBox(request.params.id, analysis, boxes);
     const result: EstimateResult = {
       ...calculated,
@@ -885,47 +990,52 @@ app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; e
       payload: { quoteId: quote.id, code: quote.code, photoRetentionDays: QUOTE_PHOTO_DAYS },
     });
   }
-  const tenant = await store.getTenant(principal.tenantId);
+  const [tenant, unit] = await Promise.all([store.getTenant(principal.tenantId), store.getUnit(principal.tenantId, record.unitId)]);
+  // A filial answers on its own WhatsApp when it has one, and its name goes with the company's.
+  const displayName = tenant ? (unit?.kind === "filial" ? `${tenant.name} – ${unit.name}` : tenant.name) : "";
+  const whatsappNumber = unit?.whatsapp ?? tenant?.whatsapp ?? null;
   if (created && tenant && emailConfigured()) {
     // A failed notice never blocks the customer: the quote is already in the panel.
     const to = tenant.notifyEmails.length ? tenant.notifyEmails : await store.ownerEmails(principal.tenantId);
     await sendEmail(quoteNoticeEmail({
-      to, tenantName: tenant.name, code: quote.code, customerName: quote.name, whatsapp: quote.whatsapp,
+      to, tenantName: displayName, code: quote.code, customerName: quote.name, whatsapp: quote.whatsapp,
       result: record.result, panelUrl: publicAppUrl(),
     }), request.log);
   }
-  const text = quoteMessage({ code: quote.code, tenantName: tenant?.name ?? "", customerName: quote.name, result: record.result });
+  const text = quoteMessage({ code: quote.code, tenantName: displayName, customerName: quote.name, result: record.result });
   return reply.code(created ? 201 : 200).send({
     code: quote.code, status: quote.status, createdAt: quote.createdAt, photoRetentionDays: QUOTE_PHOTO_DAYS,
-    tenantName: tenant?.name ?? null, whatsappUrl: tenant?.whatsapp ? whatsappLink(tenant.whatsapp, text) : null,
+    tenantName: tenant ? displayName : null, whatsappUrl: whatsappNumber ? whatsappLink(whatsappNumber, text) : null,
   });
 });
 
-app.get<{ Querystring: { status?: string; q?: string } }>("/api/v1/quotes", async (request, reply) => {
+app.get<{ Querystring: { status?: string; q?: string; unitId?: string } }>("/api/v1/quotes", async (request, reply) => {
   const principal = await operator(request, reply);
   const status = request.query?.status || undefined;
   if (status !== undefined && !isQuoteStatus(status)) return reply.code(400).send({ error: "invalid_status", message: "Situação inválida." });
   // The search is a literal text: % and _ do not act as wildcards.
   const search = String(request.query?.q ?? "").trim().slice(0, 80).replace(/[\\%_]/g, "\\$&");
+  const unitId = listUnitFilter(principal, request.query?.unitId);
   const { store } = await getServices();
   const [quotes, newCount] = await Promise.all([
-    store.listQuotes(principal.tenantId, { ...(status ? { status } : {}), ...(search ? { search } : {}) }),
-    store.countNewQuotes(principal.tenantId),
+    store.listQuotes(principal.tenantId, { ...(status ? { status } : {}), ...(search ? { search } : {}), unitId }),
+    store.countNewQuotes(principal.tenantId, principal.unitId),
   ]);
   return { quotes, newCount };
 });
 
-async function findQuote(store: PostgresStore, tenantId: string, id: string) {
+/** A quote of the caller's company and, for filial staff, of their unit. */
+async function findQuote(store: PostgresStore, principal: OperatorPrincipal, id: string): Promise<QuoteRecord> {
   if (!UUID_RE.test(id)) throw quoteNotFound();
-  const quote = await store.getQuote(tenantId, id);
-  if (!quote) throw quoteNotFound();
+  const quote = await store.getQuote(principal.tenantId, id);
+  if (!quote || !canSeeUnit(principal, quote.unitId)) throw quoteNotFound();
   return quote;
 }
 
 app.get<{ Params: { id: string } }>("/api/v1/quotes/:id", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store } = await getServices();
-  const quote = await findQuote(store, principal.tenantId, request.params.id);
+  const quote = await findQuote(store, principal, request.params.id);
   const estimate = await store.getEstimate(principal.tenantId, quote.estimateId);
   // Photos still stored (they are deleted when their retention ends).
   const photoIds = (await store.getAssets(principal.tenantId, estimate?.photoAssetIds ?? [])).map((asset) => asset.assetId);
@@ -940,7 +1050,7 @@ app.patch<{ Params: { id: string }; Body: { status?: unknown; notes?: unknown } 
     return reply.code(400).send({ error: "invalid_quote_update", message: "Escolha uma situação válida; a observação pode ter até 2.000 caracteres." });
   }
   const { store } = await getServices();
-  await findQuote(store, principal.tenantId, request.params.id);
+  await findQuote(store, principal, request.params.id);
   const updated = (await store.updateQuote(principal.tenantId, request.params.id, {
     ...(status !== undefined ? { status } : {}), ...(typeof notes === "string" ? { notes: notes.trim() } : {}),
   }))!;
@@ -957,7 +1067,7 @@ app.delete<{ Params: { id: string } }>("/api/v1/quotes/:id", async (request, rep
   const principal = await operator(request, reply);
   if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem excluir cotações.");
   const { store, images } = await getServices();
-  await findQuote(store, principal.tenantId, request.params.id);
+  await findQuote(store, principal, request.params.id);
   const deleted = await store.deleteQuote(principal.tenantId, request.params.id);
   if (!deleted) throw quoteNotFound();
   const estimate = await store.getEstimate(principal.tenantId, deleted.estimateId);
@@ -982,7 +1092,7 @@ app.delete<{ Params: { id: string } }>("/api/v1/quotes/:id", async (request, rep
 app.get<{ Params: { id: string; assetId: string } }>("/api/v1/quotes/:id/photos/:assetId", async (request, reply) => {
   const principal = await operator(request, reply);
   const { store, images } = await getServices();
-  const quote = await findQuote(store, principal.tenantId, request.params.id);
+  const quote = await findQuote(store, principal, request.params.id);
   const estimate = await store.getEstimate(principal.tenantId, quote.estimateId);
   const asset = estimate?.photoAssetIds.includes(request.params.assetId) ? await store.getAsset(principal.tenantId, request.params.assetId) : undefined;
   if (!asset) return reply.code(404).send({ error: "photo_not_found", message: "Foto não encontrada ou já excluída pelo prazo de guarda." });
@@ -1042,6 +1152,112 @@ app.put<{ Body: { name?: unknown; whatsapp?: unknown; legalName?: unknown; cnpj?
   return { ...(await store.getTenant(principal.tenantId))!, role: principal.role };
 });
 
+// ---------------------------------------------------------------------------
+// Units (Operação → Unidades): the matriz and the filiais of a company. Each has its own catalog and
+// customer link, and may have its own WhatsApp (blank uses the company's). Owners manage them.
+const unitBody = (tenantId: string, unit: UnitRecord) => ({ ...unit, customerPath: customerPath(tenantId, unit.id) });
+type UnitInput = { name?: unknown; whatsapp?: unknown };
+function unitFields(body: UnitInput | undefined): { name: string; whatsapp: string | null } | { error: string; message: string } {
+  const name = personName(body?.name);
+  if (name.length < 2 || name.length > 60) return { error: "invalid_unit_name", message: "Informe o nome da unidade (2 a 60 caracteres)." };
+  if (isBlank(body?.whatsapp) || (typeof body?.whatsapp === "string" && !body.whatsapp.trim())) return { name, whatsapp: null };
+  const whatsapp = normalizeWhatsapp(body?.whatsapp);
+  return whatsapp ? { name, whatsapp } : { error: "invalid_whatsapp", message: "Informe o WhatsApp com DDD, por exemplo (11) 98765-4321, ou deixe em branco para usar o da empresa." };
+}
+
+app.get("/api/v1/units", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store } = await getServices();
+  const units = (await store.listUnits(principal.tenantId)).filter((unit) => canSeeUnit(principal, unit.id));
+  return { units: units.map((unit) => unitBody(principal.tenantId, unit)), canManage: principal.role === "owner", yourUnitId: principal.unitId };
+});
+
+app.post<{ Body: UnitInput }>("/api/v1/units", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const fields = unitFields(request.body);
+  if ("error" in fields) return reply.code(400).send(fields);
+  const { store } = await getServices();
+  await limit(store, "unit-add:" + principal.tenantId, 30, 3600, "Muitas unidades criadas em pouco tempo. Aguarde alguns minutos e tente novamente.");
+  if ((await store.listUnits(principal.tenantId)).length >= 100) {
+    return reply.code(409).send({ error: "too_many_units", message: "Limite de 100 unidades por empresa." });
+  }
+  const base = slugOf(fields.name) || "filial";
+  // The ID goes in the customer link; a name already used gets -2, -3...
+  let created: string | undefined;
+  for (let n = 1; n <= 20 && !created; n++) {
+    const id = (n === 1 ? base : `${base.slice(0, 36)}-${n}`);
+    if (id !== MAIN_UNIT && await store.createUnit(principal.tenantId, { id, ...fields })) created = id;
+  }
+  if (!created) return reply.code(409).send({ error: "unit_exists", message: "Já existe uma unidade com este nome. Use outro nome." });
+  // A new filial starts with the matriz's box sizes and prices; the free counts are filled in by the team.
+  const mainBoxes = await store.getPricedBoxes(principal.tenantId, MAIN_UNIT);
+  await store.saveBoxes(principal.tenantId, created, mainBoxes.map((box) => ({ ...box, freeCount: null })));
+  request.log.info({ tenantId: principal.tenantId, unitId: created }, "unit created");
+  return reply.code(201).send(unitBody(principal.tenantId, (await store.getUnit(principal.tenantId, created))!));
+});
+
+app.patch<{ Params: { id: string }; Body: UnitInput }>("/api/v1/units/:id", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const fields = unitFields(request.body);
+  if ("error" in fields) return reply.code(400).send(fields);
+  const { store } = await getServices();
+  const unitId = unitFrom(request.params.id);
+  if (!unitId || !await store.getUnit(principal.tenantId, unitId)) throw unitNotFound();
+  await store.updateUnit(principal.tenantId, unitId, fields);
+  return unitBody(principal.tenantId, (await store.getUnit(principal.tenantId, unitId))!);
+});
+
+app.delete<{ Params: { id: string } }>("/api/v1/units/:id", async (request, reply) => {
+  const principal = await owner(request, reply);
+  const { store } = await getServices();
+  const unitId = unitFrom(request.params.id);
+  const unit = unitId ? await store.getUnit(principal.tenantId, unitId) : undefined;
+  if (!unit) throw unitNotFound();
+  if (unit.kind === "matriz") return reply.code(409).send({ error: "main_unit", message: "A matriz não pode ser excluída." });
+  const usage = await store.unitUsage(principal.tenantId, unit.id);
+  if (usage.members > 0) return reply.code(409).send({ error: "unit_has_members", message: "Esta unidade tem pessoas na equipe. Mude a unidade delas no menu Equipe antes de excluir." });
+  if (usage.estimates > 0) return reply.code(409).send({ error: "unit_has_estimates", message: "Esta unidade já tem estimativas no histórico e não pode ser excluída. Você pode renomeá-la." });
+  await store.deleteUnit(principal.tenantId, unit.id);
+  request.log.info({ tenantId: principal.tenantId, unitId: unit.id }, "unit deleted");
+  return { status: "deleted", id: unit.id };
+});
+
+// ---------------------------------------------------------------------------
+// Platform administration (Empresas menu, PLATFORM_ADMIN_EMAILS): each company is a separate tenant with its
+// own owners, team, units, catalog and quotes. Creating one also creates the first owner's login.
+app.get("/api/v1/admin/tenants", async (request, reply) => {
+  await platformAdmin(request, reply);
+  const { store } = await getServices();
+  const tenants = await store.listTenantsOverview();
+  return { tenants: tenants.map((tenant) => ({ ...tenant, customerPath: customerPath(tenant.id) })) };
+});
+
+app.post<{ Body: { name?: unknown; id?: unknown; ownerEmail?: unknown } }>("/api/v1/admin/tenants", async (request, reply) => {
+  const principal = await platformAdmin(request, reply);
+  const name = personName(request.body?.name);
+  if (name.length < 2 || name.length > 80) return reply.code(400).send({ error: "invalid_name", message: "Informe o nome da empresa (2 a 80 caracteres)." });
+  const id = isBlank(request.body?.id) ? slugOf(name) : tenantFrom(request.body?.id);
+  if (!id || !TENANT_RE.test(id)) return reply.code(400).send({ error: "invalid_tenant_id", message: "Use no endereço só letras, números e hífen (até 64)." });
+  const ownerEmail = typeof request.body?.ownerEmail === "string" ? normalizeEmail(request.body.ownerEmail) : "";
+  if (!EMAIL_RE.test(ownerEmail) || ownerEmail.length > 254) return reply.code(400).send({ error: "invalid_email", message: "Informe o e-mail do dono da empresa." });
+  const { store, auth } = await getServices();
+  // A company left without an owner by a failed attempt can be completed by sending the same data again.
+  if (await store.tenantExists(id) && await store.countOwners(id) > 0) return reply.code(409).send({ error: "tenant_exists", message: "Já existe uma empresa com este endereço. Escolha outro." });
+  const admin = adminOf(auth);
+  await limit(store, "tenant-add:" + principal.user.id, 20, 3600, "Muitas empresas criadas em pouco tempo. Aguarde alguns minutos e tente novamente.");
+  await store.ensureTenant(id, name);
+  if ((await store.getBoxes(id, MAIN_UNIT)).length === 0) await store.saveBoxes(id, MAIN_UNIT, DEMO_BOXES);
+  const password = temporaryPassword();
+  const created = await admin.createUser(ownerEmail, password);
+  const userId = created?.id ?? await admin.findUserId(ownerEmail);
+  await store.addMember(id, ownerEmail, "owner", userId);
+  request.log.info({ tenantId: id, account: created ? "created" : "existing" }, "tenant created");
+  return reply.code(201).send({
+    tenant: { id, name, customerPath: customerPath(id) },
+    owner: { email: ownerEmail, account: created ? "created" : "existing", ...(created ? { temporaryPassword: password } : {}) },
+  });
+});
+
 // Privacy policy page (/privacidade/ or /privacidade/?empresa=<operação>): only data meant to be public.
 app.get<{ Querystring: { empresa?: string } }>("/api/public/v1/privacy", async (request, reply) => {
   const requested = request.query?.empresa;
@@ -1056,10 +1272,11 @@ app.get<{ Querystring: { empresa?: string } }>("/api/public/v1/privacy", async (
 });
 
 // History and audit (operators)
-app.get("/api/v1/estimates", async (request, reply) => {
+app.get<{ Querystring: { unitId?: string } }>("/api/v1/estimates", async (request, reply) => {
   const principal = await operator(request, reply);
+  const unitId = listUnitFilter(principal, request.query?.unitId);
   const { store } = await getServices();
-  return store.listEstimates(principal.tenantId);
+  return store.listEstimates(principal.tenantId, unitId);
 });
 // Photos of an estimate for the team, while they are kept (24 hours, or 30 days once a quote is requested).
 app.get<{ Params: { id: string } }>("/api/v1/estimates/:id/photos", async (request, reply) => {

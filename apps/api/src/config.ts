@@ -20,6 +20,8 @@ export const ENV = {
   uploadDir: ["UPLOAD_DIR"],
   allowedOrigins: ["ALLOWED_ORIGINS"],
   ownerEmails: ["OWNER_EMAILS"],
+  // Who manages the platform (creates companies). Defaults to OWNER_EMAILS.
+  platformAdminEmails: ["PLATFORM_ADMIN_EMAILS"],
   localAuthPassword: ["LOCAL_AUTH_PASSWORD"],
   dailyEstimateLimit: ["DAILY_ESTIMATE_LIMIT"],
   resendKey: ["RESEND_API_KEY"],
@@ -72,8 +74,18 @@ export function configPresence(): Record<string, boolean | string> {
 
 /** E-mails that own the default operation (OWNER_EMAILS, separated by commas). */
 export function ownerEmails(): string[] {
+  return emailList(readEnv(ENV.ownerEmails));
+}
+
+/** E-mails that manage the platform (Empresas menu): PLATFORM_ADMIN_EMAILS, or OWNER_EMAILS when it is not set. */
+export function platformAdminEmails(): string[] {
+  const configured = readEnv(ENV.platformAdminEmails);
+  return configured ? emailList(configured) : ownerEmails();
+}
+
+function emailList(value: string | undefined): string[] {
   // Tolerates quotes or <angle brackets> pasted together with the value.
-  return [...new Set((readEnv(ENV.ownerEmails) ?? "").split(/[,;\s]+/)
+  return [...new Set((value ?? "").split(/[,;\s]+/)
     .map((email) => email.replace(/^["'<]+|["'>]+$/g, "").trim().toLowerCase())
     .filter((email) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)))];
 }
