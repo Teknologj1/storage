@@ -61,6 +61,7 @@ function go(view: string): void {
   if (view === "companies" && !document.body.classList.contains("platform-admin")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
+  $("#moreOpen").classList.toggle("active", MORE_VIEWS.includes(view));
   const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", account: "Minha conta", blocked: "Acesso suspenso" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
@@ -73,7 +74,18 @@ function go(view: string): void {
   if (view === "companies") void loadCompanies();
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
-document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => go(el.dataset.view!)));
+document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => { closeMore(); go(el.dataset.view!); }));
+// Phone: the four main screens in the bar, the rest under Mais.
+const MORE_VIEWS = ["history", "units", "team", "operation", "companies", "account"];
+function closeMore(): void { $("#moreSheet").hidden = true; $("#moreOpen").setAttribute("aria-expanded", "false"); }
+$("#moreOpen").addEventListener("click", () => {
+  const open = $("#moreSheet").hidden;
+  $("#moreSheet").hidden = !open;
+  $("#moreOpen").setAttribute("aria-expanded", String(open));
+});
+$("#moreClose").addEventListener("click", closeMore);
+$("#moreSheet").addEventListener("click", (event) => { if (event.target === event.currentTarget) closeMore(); });
+$("#customerNavMobile").addEventListener("click", closeMore);
 document.querySelectorAll<HTMLElement>("[data-go]").forEach((el) => el.addEventListener("click", () => go(el.dataset.go!)));
 
 /** Free count of a size with − and + (a box rented or vacated); "sem controle" when the unit does not track it. */
@@ -447,6 +459,7 @@ function applySession(session: SessionInfo): void {
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
+  $("#customerNavMobile").setAttribute("href", link);
   $("#estimateCustomerLink").setAttribute("href", link);
   $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
   // The privacy policy of this operation: same ?empresa= as the customer link.
@@ -560,6 +573,8 @@ const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "A
 function showConnectionStatus(mode?: string, problem?: string): void {
   const banner = $("#connectionStatus");
   banner.className = "callout " + (mode ? "ready" : "error");
+  // Connected: nothing to say at the top (the mode is in the note at the end of the page).
+  banner.hidden = Boolean(mode);
   banner.replaceChildren();
   const message = document.createElement("span");
   message.textContent = mode
@@ -779,17 +794,6 @@ let tenantInfo: {
 function showNewQuotes(count: number): void {
   document.querySelectorAll<HTMLElement>(".navcount").forEach((el) => { el.hidden = count === 0; el.textContent = String(count); });
   $("#newQuoteCount").textContent = String(count);
-  const note = $("#newQuotesNote");
-  note.hidden = count === 0;
-  note.replaceChildren();
-  if (!count) return;
-  const text = document.createElement("span");
-  text.textContent = count === 1 ? "Há 1 pedido de cotação novo. " : "Há " + count + " pedidos de cotação novos. ";
-  const open = document.createElement("button");
-  open.type = "button"; open.className = "btn light"; open.textContent = "Ver cotações";
-  open.style.marginLeft = "6px";
-  open.addEventListener("click", () => go("quotes"));
-  note.append(text, open);
 }
 async function loadQuotes(): Promise<void> {
   if (!tenantId) return;
@@ -1045,6 +1049,7 @@ function updateUnitContext(): void {
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
+  $("#customerNavMobile").setAttribute("href", link);
   $("#estimateCustomerLink").setAttribute("href", link);
   $("#estimateCustomerLink").textContent = link.replace(/^https?:\/\//, "");
   document.querySelector("space-estimator")?.setAttribute("unit-id", workUnit());

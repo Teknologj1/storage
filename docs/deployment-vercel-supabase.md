@@ -90,7 +90,7 @@ Só o primeiro dono é cadastrado à mão. O resto da equipe é cadastrado pelo 
 3. Entre no portal com o e-mail e a senha. Para sair, use **Sair** no topo.
 4. Para cadastrar a equipe, abra **Equipe** no menu, informe o e-mail e o papel (**Operador** ou **Dono**) e clique em **Adicionar à equipe**. O Boxly cria a conta no Supabase Auth e mostra uma **senha temporária**, junto com uma mensagem pronta para copiar ou enviar por WhatsApp ou e-mail. A senha aparece só nessa hora. Não é preciso abrir o Supabase.
 5. No primeiro acesso, a pessoa entra com a senha temporária e é levada a **Minha conta** para criar uma senha própria. Até fazer isso, ela não acessa mais nada.
-6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O menu lateral também tem **Abrir página do cliente**.
+6. Na Visão geral, copie o **Link de atendimento para clientes** (`/estimar/`) e envie ao cliente. O rodapé do menu (no celular, **Mais**) também tem **Abrir página do cliente**.
 
 No menu **Equipe**, o dono também pode:
 

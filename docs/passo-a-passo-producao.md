@@ -113,6 +113,8 @@ O Boxly manda dois e-mails: o **aviso de cotação nova** para a equipe e o **li
 
 Entre com o seu e-mail e a sua senha.
 
+O menu tem dois grupos: **Atendimento** (Visão geral, Cotações, Estimar para um cliente, Histórico) e **Configuração** (Catálogo de boxes, Unidades, Equipe, Operação). **Empresas** aparece só para a administração da Boxly. **Minha conta** e **Abrir página do cliente** ficam no rodapé do menu. No celular, a barra de baixo tem Início, Cotações, Estimar e Boxes; o resto fica em **Mais**.
+
 ### 3.1 Operação
 
 1. Preencha o **nome** que o cliente vê (por exemplo "Guarda Bem Self Storage") e o **WhatsApp** que recebe as cotações.
