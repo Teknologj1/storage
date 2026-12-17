@@ -1,4 +1,5 @@
 import { applyBrand, type Brand } from "./brand.js";
+import { prepareImage } from "./photos.js";
 import { STORAGE_MODES, TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel, storageFlags, storageLabel, storageMode, type StorageMode } from "@espaco/estimation";
 const API = "/api";
 // The team panel never runs inside another site: a page around it could disguise clicks (the server also says so in its headers).
@@ -64,11 +65,11 @@ function go(view: string): void {
   // Subscription overdue: only the payment screen and Minha conta.
   if (document.body.classList.contains("is-blocked") && view !== "account") view = "blocked";
   if ((view === "team" || view === "operation" || view === "units") && !document.body.classList.contains("is-owner")) view = "home";
-  if ((view === "companies" || view === "plans") && !document.body.classList.contains("platform-admin")) view = "home";
+  if ((view === "companies" || view === "plans" || view === "aicompare") && !document.body.classList.contains("platform-admin")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
   $("#moreOpen").classList.toggle("active", MORE_VIEWS.includes(view));
-  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", plans: "Planos", share: "Link e site", account: "Minha conta", blocked: "Acesso suspenso" };
+  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", plans: "Planos", aicompare: "Comparar IA", share: "Link e site", account: "Minha conta", blocked: "Acesso suspenso" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
@@ -80,11 +81,12 @@ function go(view: string): void {
   if (view === "units") { renderUnits(); void loadUnits().then(renderUnits); }
   if (view === "companies") void loadCompanies();
   if (view === "plans") void loadPlans().then(renderPlans);
+  if (view === "aicompare") void loadCompare();
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
 document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => { closeMore(); go(el.dataset.view!); }));
 // Phone: the four main screens in the bar, the rest under Mais.
-const MORE_VIEWS = ["history", "share", "units", "team", "operation", "companies", "plans", "account"];
+const MORE_VIEWS = ["history", "share", "units", "team", "operation", "companies", "plans", "aicompare", "account"];
 function closeMore(): void { $("#moreSheet").hidden = true; $("#moreOpen").setAttribute("aria-expanded", "false"); }
 $("#moreOpen").addEventListener("click", () => {
   const open = $("#moreSheet").hidden;
@@ -1810,3 +1812,147 @@ async function init(): Promise<void> {
   await loadData();
 }
 init();
+
+// ---------------------------------------------------------------------------
+// Comparar IA (Boxly menu): the same photos on two AI models, side by side.
+interface CompareModel { id: string; price: [number, number] | null }
+interface CompareProvider { id: "openai" | "anthropic" | "demo"; configured: boolean; defaultModel: string; models: CompareModel[] }
+interface CompareRun {
+  provider: string; model: string; durationMs: number; inputTokens: number | null; outputTokens: number | null; costUsd: number | null;
+  confidence: string; warnings: string[]; items: any[]; totalVolumeM3: number; floorAreaM2: number;
+  box: { id: string; label: string; areaM2: number } | null; unit: { id: string; name: string };
+}
+const COMPARE_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "Claude", demo: "Demonstração" };
+let compareProviders: CompareProvider[] = [];
+/** Photos already sent, kept while the same files stay chosen (a second run does not upload again). */
+let comparePhotos: { key: string; assets: { assetId: string; sha256: string }[] } | null = null;
+let compareThumbs: string[] = [];
+
+async function loadCompare(): Promise<void> {
+  fillRightBox();
+  if (compareProviders.length) return;
+  try { compareProviders = (await api("/v1/admin/vision-compare")).providers; }
+  catch (error) { handleFailure(error, "Não foi possível carregar as opções."); return; }
+  const options = compareProviders.map((p) => '<optgroup label="' + esc(COMPARE_NAMES[p.id] ?? p.id) + '">' + p.models.map((m) =>
+    '<option value="' + esc(p.id + "|" + m.id) + '"' + (p.configured ? "" : " disabled") + ">" + esc(m.id) +
+    (p.configured ? (m.price ? " · US$ " + m.price.join(" / ") + " por milhão" : "") : " (sem chave)") + "</option>").join("") + "</optgroup>").join("");
+  for (const id of ["#cmpA", "#cmpB"]) ($(id) as HTMLSelectElement).innerHTML = '<option value="">Não testar</option>' + options;
+  const first = (provider: string) => { const p = compareProviders.find((x) => x.id === provider); return p?.configured ? p.id + "|" + p.defaultModel : ""; };
+  const demo = first("demo");
+  ($("#cmpA") as HTMLSelectElement).value = first("openai") || demo;
+  ($("#cmpB") as HTMLSelectElement).value = first("anthropic") || demo;
+  const missing = compareProviders.filter((p) => p.id !== "demo" && !p.configured).map((p) => (p.id === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"));
+  $("#cmpNote").textContent = missing.length
+    ? "Para liberar a outra IA, cadastre " + missing.join(" e ") + " na Vercel (projeto, Settings → Environment Variables) e faça um novo deploy. Não é preciso trocar o VISION_PROVIDER: o site continua usando a IA atual."
+    : "As duas IAs estão liberadas. O site dos clientes continua usando a IA do VISION_PROVIDER.";
+}
+function fillRightBox(): void {
+  const select = $("#cmpRight") as HTMLSelectElement;
+  const value = select.value;
+  select.innerHTML = '<option value="">Não sei / não informar</option>' + boxes.map((b) => '<option value="' + esc(b.id) + '">' + esc(b.label) + "</option>").join("");
+  select.value = boxes.some((b) => b.id === value) ? value : "";
+}
+$("#cmpFiles").addEventListener("change", () => {
+  compareThumbs.forEach((url) => URL.revokeObjectURL(url));
+  const files = [...(($("#cmpFiles") as HTMLInputElement).files ?? [])];
+  compareThumbs = files.slice(0, 8).map((file) => URL.createObjectURL(file));
+  $("#cmpThumbs").innerHTML = compareThumbs.map((url, i) => '<img src="' + url + '" alt="Foto ' + (i + 1) + '">').join("");
+  comparePhotos = null;
+  formMessage("#cmpMsg", files.length > 8 ? "Só as 8 primeiras fotos serão usadas." : "");
+});
+async function sendComparePhotos(files: File[]): Promise<{ assetId: string; sha256: string }[]> {
+  const key = files.map((f) => f.name + ":" + f.size + ":" + f.lastModified).join("|");
+  if (comparePhotos?.key === key) return comparePhotos.assets;
+  const assets = [];
+  for (const [index, file] of files.entries()) {
+    formMessage("#cmpMsg", "Enviando foto " + (index + 1) + " de " + files.length + "...");
+    const form = new FormData();
+    form.append("file", await prepareImage(file), file.name.replace(/\.[^.]+$/, "") + ".jpg");
+    const uploaded = await api("/v1/uploads", { method: "POST", body: form });
+    assets.push({ assetId: uploaded.assetId, sha256: uploaded.sha256 });
+  }
+  comparePhotos = { key, assets };
+  return assets;
+}
+const kindOf = (name: string) => categoryLabel(name).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ")
+  .split(/\s+/).find((w) => w.length > 2 && !["com", "para", "dos", "das"].includes(w)) ?? name.toLowerCase();
+const seconds = (ms: number) => formatNumber(ms / 1000, 1) + " s";
+const usd = (value: number | null) => value === null ? "—" : "US$ " + (value < 0.01 ? value.toFixed(4) : value.toFixed(3)).replace(".", ",");
+const perThousand = (value: number | null) => value === null ? "" : "≈ US$ " + formatNumber(value * 1000, 2) + " a cada mil análises";
+
+function compareColumn(slot: string, label: string, run: CompareRun | { error: string } | null, otherKinds: Set<string> | null, right: string): string {
+  const head = '<div class="sectionhead"><h2>' + esc(slot) + "</h2></div><p class=\"muted\" style=\"margin:0\">" + esc(label) + "</p>";
+  if (!run) return '<div class="card cmpcol">' + head + '<p class="muted">Analisando as fotos... (pode levar até 1 minuto)</p></div>';
+  if ("error" in run) return '<div class="card cmpcol">' + head + '<p class="formmsg">' + esc(run.error) + "</p></div>";
+  const verdict = !right ? "" : run.box?.id === right ? ' <span class="cmpok">✓ certo</span>' : ' <span class="cmpbad">✗ errado</span>';
+  const rows = run.items.map((item) => {
+    const only = otherKinds && !otherKinds.has(kindOf(item.category)) ? '<span class="cmponly">só nesta</span>' : "";
+    const d = item.dimensionsM;
+    return "<tr><td>" + esc(categoryLabel(item.category)) + only + "</td><td>" + item.quantity + "</td><td>" + [d.length, d.width, d.height].map((n: number) => formatNumber(n, 2)).join(" × ") +
+      "</td><td>" + formatNumber(itemVolumeM3(item), 2) + "</td></tr>";
+  }).join("") || '<tr><td colspan="4" class="muted">Nenhum item encontrado.</td></tr>';
+  return '<div class="card cmpcol">' + head +
+    '<div class="cmpstats"><div><small>Box sugerido</small><b>' + esc(run.box ? run.box.label : "Nenhum cabe") + verdict + "</b></div><div><small>Volume total</small><b>" + formatNumber(run.totalVolumeM3, 2) +
+    " m³</b></div><div><small>Área de piso</small><b>" + formatNumber(run.floorAreaM2, 2) + " m²</b></div><div><small>Tempo</small><b>" + seconds(run.durationMs) +
+    "</b></div><div><small>Custo desta análise</small><b>" + usd(run.costUsd) + "</b><small>" + esc(perThousand(run.costUsd)) + "</small></div><div><small>Tokens (entrada / saída)</small><b>" +
+    (run.inputTokens === null ? "—" : run.inputTokens.toLocaleString("pt-BR") + " / " + (run.outputTokens ?? 0).toLocaleString("pt-BR")) + "</b></div></div>" +
+    '<div class="tablewrap"><table><thead><tr><th>Item</th><th>Qtd</th><th>C × L × A (m)</th><th>m³</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
+    (run.warnings.length ? '<ul class="cmpwarn">' + run.warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + "</ul>" : "") +
+    '<p class="muted" style="margin:8px 0 0;font-size:11px">Modelo respondido: ' + esc(run.model) + " · catálogo: " + esc(run.unit.name) + " · " + run.items.length + (run.items.length === 1 ? " item" : " itens") + "</p></div>";
+}
+function compareSummary(slots: { slot: string; label: string; run: CompareRun | { error: string } | null }[], right: string): void {
+  const done = slots.filter((s): s is { slot: string; label: string; run: CompareRun } => !!s.run && !("error" in s.run));
+  ($("#cmpSummaryWrap") as HTMLElement).hidden = done.length < 2;
+  if (done.length < 2) return;
+  $("#cmpSummaryHead").innerHTML = "<tr><th></th>" + done.map((s) => "<th>" + esc(s.slot) + '<br><small style="text-transform:none;letter-spacing:0">' + esc(s.label) + "</small></th>").join("") + "</tr>";
+  const line = (name: string, cell: (r: CompareRun) => string) => "<tr><td>" + name + "</td>" + done.map((s) => "<td>" + cell(s.run) + "</td>").join("") + "</tr>";
+  const base = done[0]!.run.totalVolumeM3;
+  $("#cmpSummary").innerHTML =
+    line("Box sugerido", (r) => esc(r.box?.label ?? "Nenhum cabe") + (!right ? "" : r.box?.id === right ? ' <span class="cmpok">✓</span>' : ' <span class="cmpbad">✗</span>')) +
+    line("Volume", (r) => formatNumber(r.totalVolumeM3, 2) + " m³" + (r === done[0]!.run || !base ? "" : " <small>(" + (r.totalVolumeM3 >= base ? "+" : "") + formatNumber((r.totalVolumeM3 / base - 1) * 100, 0) + "% vs IA 1)</small>")) +
+    line("Área de piso", (r) => formatNumber(r.floorAreaM2, 2) + " m²") +
+    line("Itens", (r) => String(r.items.reduce((n, i) => n + i.quantity, 0)) + " <small>(" + r.items.length + " linhas)</small>") +
+    line("Tempo", (r) => seconds(r.durationMs)) +
+    line("Custo", (r) => usd(r.costUsd));
+}
+$("#cmpForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const files = [...(($("#cmpFiles") as HTMLInputElement).files ?? [])].slice(0, 8);
+  const picks = [["IA 1", ($("#cmpA") as HTMLSelectElement).value], ["IA 2", ($("#cmpB") as HTMLSelectElement).value]].filter(([, v]) => v) as [string, string][];
+  if (!files.length) { formMessage("#cmpMsg", "Escolha de 1 a 8 fotos."); return; }
+  if (!picks.length) { formMessage("#cmpMsg", "Escolha pelo menos uma IA."); return; }
+  const button = $("#cmpRun") as HTMLButtonElement;
+  button.disabled = true;
+  const right = ($("#cmpRight") as HTMLSelectElement).value;
+  const slots = picks.map(([slot, value]) => {
+    const [provider, model] = value.split("|") as [string, string];
+    return { slot, provider, model, label: (COMPARE_NAMES[provider] ?? provider) + " · " + model, run: null as CompareRun | { error: string } | null };
+  });
+  const render = () => {
+    const kinds = slots.map((s) => s.run && !("error" in s.run) ? new Set(s.run.items.map((i) => kindOf(i.category))) : null);
+    $("#cmpResults").innerHTML = slots.map((s, i) => {
+      const other = slots.length === 2 ? kinds[1 - i] ?? null : null;
+      return compareColumn(s.slot, s.label, s.run, other, right);
+    }).join("");
+    compareSummary(slots, right);
+  };
+  try {
+    const photos = await sendComparePhotos(files);
+    formMessage("#cmpMsg", "Fotos enviadas. As IAs estão analisando ao mesmo tempo...", true);
+    render();
+    await Promise.all(slots.map(async (s) => {
+      try {
+        s.run = await api("/v1/admin/vision-compare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: s.provider, model: s.model, photos, unitId: workUnit() }) });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) throw error;
+        if (error instanceof ApiError && error.code === "invalid_photo_reference") comparePhotos = null;
+        s.run = { error: error instanceof Error ? error.message : "Falha na análise." };
+      }
+      render();
+    }));
+    formMessage("#cmpMsg", "Pronto. Para testar outro modelo com as mesmas fotos, troque a IA e clique em Comparar de novo.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#cmpMsg", error instanceof Error ? error.message : "Não foi possível comparar.");
+  } finally { button.disabled = false; }
+});

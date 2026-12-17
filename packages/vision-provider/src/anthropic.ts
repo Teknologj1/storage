@@ -42,8 +42,8 @@ export class AnthropicVisionProvider implements VisionAnalysisProvider {
         messages: [{ role: "user", content }],
         output_config: { effort: "medium", format: { type: "json_schema", schema: INVENTORY_SCHEMA as unknown as Record<string, unknown> } },
         // If the model declines, the API retries on Anthropic's recommended fallback model in the same call.
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
+        // Haiku models have no server-side fallback, so the parameter is left out for them.
+        ...(this.model.includes("haiku") ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }),
       });
     } catch (error) {
       if (error instanceof Anthropic.APIConnectionTimeoutError) throw new Error("vision_provider_timeout");

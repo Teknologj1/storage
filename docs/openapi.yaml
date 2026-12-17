@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.12.0
+  version: 0.13.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -395,6 +395,71 @@ paths:
         "200": { description: Planos, content: { application/json: { schema: { $ref: "#/components/schemas/PlanList" } } } }
         "400": { description: "`invalid_plan_name`, `invalid_plan_price`, `invalid_limit` ou `invalid_plan`" }
         "404": { description: "`plan_not_found`" }
+  /v1/admin/vision-compare:
+    get:
+      summary: IAs e modelos para a tela Comparar IA (administração)
+      description: "`configured` diz se a chave do provedor está cadastrada. `price` é US$ por milhão de tokens (entrada, saída), ou null. O provedor `demo` só aparece com VISION_PROVIDER=demo."
+      responses:
+        "200":
+          description: Opções
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  active: { type: object, properties: { provider: { type: string }, model: { type: string } } }
+                  providers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, enum: [openai, anthropic, demo] }
+                        configured: { type: boolean }
+                        defaultModel: { type: string }
+                        models: { type: array, items: { type: object, properties: { id: { type: string }, price: { type: [array, "null"], items: { type: number } } } } }
+        "403": { description: "`platform_admin_required`" }
+    post:
+      summary: Analisar fotos com uma IA (Comparar IA)
+      description: As fotos vêm de `POST /v1/uploads` do próprio administrador. Nada é salvo como estimativa nem conta no plano. O box sai do catálogo da unidade (`unitId`, padrão matriz). Para comparar, chame uma vez por IA, com as mesmas fotos.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, photos]
+              properties:
+                provider: { type: string, enum: [openai, anthropic, demo] }
+                model: { type: string, description: "Em branco: o modelo padrão do provedor" }
+                photos: { type: array, minItems: 1, maxItems: 8, items: { $ref: "#/components/schemas/PhotoReference" } }
+                unitId: { type: string }
+      responses:
+        "200":
+          description: Resultado da IA
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  provider: { type: string }
+                  model: { type: string, description: Modelo informado pelo provedor na resposta }
+                  requestedModel: { type: string }
+                  durationMs: { type: integer }
+                  inputTokens: { type: [integer, "null"] }
+                  outputTokens: { type: [integer, "null"] }
+                  costUsd: { type: [number, "null"], description: Estimativa pelos tokens e pela tabela de preços }
+                  confidence: { type: string }
+                  warnings: { type: array, items: { type: string } }
+                  items: { type: array, items: { $ref: "#/components/schemas/DetectedItem" } }
+                  totalVolumeM3: { type: number }
+                  floorAreaM2: { type: number }
+                  unit: { type: object, properties: { id: { type: string }, name: { type: string } } }
+                  box: { type: [object, "null"], properties: { id: { type: string }, label: { type: string }, areaM2: { type: number } } }
+                  status: { type: string }
+        "400": { description: "`invalid_provider`, `invalid_model`, `invalid_photos` ou `invalid_photo_reference`" }
+        "403": { description: "`platform_admin_required`" }
+        "409": { description: "`openai_key_missing` ou `anthropic_key_missing`" }
+        "502": { description: "`analysis_failed`, com `detail` (código do erro do provedor) e `message`" }
   /v1/plan:
     get:
       summary: Plano, limites e uso da própria empresa (Operação → Seu plano)
