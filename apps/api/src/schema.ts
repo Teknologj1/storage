@@ -59,6 +59,16 @@ CREATE TABLE IF NOT EXISTS password_resets (
   token_hash char(64) PRIMARY KEY, email text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL, used_at timestamptz
 );
+-- Plans sold to companies (Planos menu, platform admin). A null limit is unlimited; tenants may override each limit.
+CREATE TABLE IF NOT EXISTS plans (
+  id text PRIMARY KEY, name text NOT NULL, price numeric(10,2), max_units integer, max_members integer, max_estimates integer,
+  block_estimates boolean NOT NULL DEFAULT false, active boolean NOT NULL DEFAULT true, sort integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO plans(id, name, price, max_units, max_members, max_estimates, sort) VALUES
+  ('essencial', 'Essencial', 297, 1, 3, 150, 1), ('profissional', 'Profissional', 497, 3, 10, 400, 2),
+  ('rede', 'Rede', 897, NULL, NULL, 1000, 3), ('cortesia', 'Cortesia', NULL, NULL, NULL, NULL, 4)
+ON CONFLICT (id) DO NOTHING;
 DO $$
 DECLARE t text;
 BEGIN
@@ -128,9 +138,17 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'paid_until' AND NOT attisdropped) THEN
     ALTER TABLE tenants ADD COLUMN plan text, ADD COLUMN plan_price numeric(10,2), ADD COLUMN payment_url text, ADD COLUMN paid_until date;
   END IF;
+  -- Appearance of the customer page and the panel: main color, a short welcome and a small logo (kept in the database).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'brand_color' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN brand_color text, ADD COLUMN welcome_text text, ADD COLUMN logo bytea, ADD COLUMN logo_mime text, ADD COLUMN logo_updated_at timestamptz;
+  END IF;
+  -- Limits of one company above or below its plan (null: the plan's).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'max_units' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN max_units integer, ADD COLUMN max_members integer, ADD COLUMN max_estimates integer;
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
-  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets', 'tenant_units'] LOOP
+  FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets', 'tenant_units', 'plans'] LOOP
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(t)) THEN
       EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     END IF;

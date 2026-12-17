@@ -1,5 +1,11 @@
+import { applyBrand, type Brand } from "./brand.js";
 import { STORAGE_MODES, TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel, storageFlags, storageLabel, storageMode, type StorageMode } from "@espaco/estimation";
 const API = "/api";
+// The team panel never runs inside another site: a page around it could disguise clicks (the server also says so in its headers).
+if (window.self !== window.top) {
+  document.documentElement.style.display = "none";
+  throw new Error("O painel da equipe não abre dentro de outro site.");
+}
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 let boxes: any[] = [];
@@ -58,11 +64,11 @@ function go(view: string): void {
   // Subscription overdue: only the payment screen and Minha conta.
   if (document.body.classList.contains("is-blocked") && view !== "account") view = "blocked";
   if ((view === "team" || view === "operation" || view === "units") && !document.body.classList.contains("is-owner")) view = "home";
-  if (view === "companies" && !document.body.classList.contains("platform-admin")) view = "home";
+  if ((view === "companies" || view === "plans") && !document.body.classList.contains("platform-admin")) view = "home";
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
   $("#moreOpen").classList.toggle("active", MORE_VIEWS.includes(view));
-  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", account: "Minha conta", blocked: "Acesso suspenso" };
+  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", plans: "Planos", share: "Link e site", account: "Minha conta", blocked: "Acesso suspenso" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
@@ -70,13 +76,15 @@ function go(view: string): void {
   if (view === "team") void loadTeam();
   if (view === "quotes") void loadQuotes();
   if (view === "operation") void loadOperation();
+  if (view === "share") renderShare();
   if (view === "units") { renderUnits(); void loadUnits().then(renderUnits); }
   if (view === "companies") void loadCompanies();
+  if (view === "plans") void loadPlans().then(renderPlans);
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
 document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => { closeMore(); go(el.dataset.view!); }));
 // Phone: the four main screens in the bar, the rest under Mais.
-const MORE_VIEWS = ["history", "units", "team", "operation", "companies", "account"];
+const MORE_VIEWS = ["history", "share", "units", "team", "operation", "companies", "plans", "account"];
 function closeMore(): void { $("#moreSheet").hidden = true; $("#moreOpen").setAttribute("aria-expanded", "false"); }
 $("#moreOpen").addEventListener("click", () => {
   const open = $("#moreSheet").hidden;
@@ -338,7 +346,7 @@ document.addEventListener("space-estimate-created", () => void refreshEstimates(
 
 // ---------------------------------------------------------------------------
 // Session
-interface Billing { paidUntil: string | null; daysLeft: number | null; blocked: boolean; plan?: string | null; planPrice?: number | null; paymentUrl?: string | null }
+interface Billing { paidUntil: string | null; daysLeft: number | null; blocked: boolean; plan?: string | null; planName?: string | null; planPrice?: number | null; paymentUrl?: string | null }
 interface SessionInfo {
   user: { email: string; mustChangePassword?: boolean; platformAdmin?: boolean };
   tenant: { id: string; name: string; role: string; unitId?: string | null; customerPath?: string; billing?: Billing };
@@ -472,9 +480,6 @@ function applySession(session: SessionInfo): void {
 
 // ---------------------------------------------------------------------------
 // Subscription: a warning in the last 5 days and, the day after the due date unpaid, the payment screen.
-const PLAN_NAMES: Record<string, string> = { essencial: "Essencial", profissional: "Profissional", rede: "Rede", cortesia: "Cortesia" };
-const PLAN_PRICES: Record<string, number> = { essencial: 297, profissional: 497, rede: 897 };
-const PLAN_ESTIMATES: Record<string, number> = { essencial: 150, profissional: 400, rede: 1000 };
 const dateBR = (iso: string) => iso.split("-").reverse().join("/");
 const isBlocked = () => document.body.classList.contains("is-blocked");
 function showBilling(session: SessionInfo): void {
@@ -489,7 +494,7 @@ function showBilling(session: SessionInfo): void {
       ? "A mensalidade venceu em " + dateBR(billing.paidUntil!) + " e não foi paga. O painel e o link de atendimento dos clientes ficam bloqueados até o pagamento."
       : "A mensalidade da empresa venceu e o painel está bloqueado. Avise o dono da empresa para regularizar o pagamento.";
     const rows: string[] = [];
-    if (owner && billing.plan) rows.push("<dt>Plano</dt><dd>" + esc(PLAN_NAMES[billing.plan] ?? billing.plan) + (typeof billing.planPrice === "number" ? " · " + brl(billing.planPrice) : "") + "</dd>");
+    if (owner && billing.plan) rows.push("<dt>Plano</dt><dd>" + esc(billing.planName ?? billing.plan) + (typeof billing.planPrice === "number" ? " · " + brl(billing.planPrice) : "") + "</dd>");
     if (billing.paidUntil) rows.push("<dt>Vencimento</dt><dd>" + dateBR(billing.paidUntil) + "</dd>");
     $("#blockedPlan").innerHTML = rows.join("");
     const pay = $("#blockedPay") as HTMLAnchorElement;
@@ -615,6 +620,7 @@ async function loadData(): Promise<void> {
       : "Modo atual: o fluxo aceita fotos, mas o adaptador de visão ainda devolve inventário demonstrativo. Nenhuma foto é enviada para um sistema externo.";
     void loadQuotes();
     void loadTenantInfo();
+    void loadMyPlan();
     void openLinkedQuote();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
@@ -787,6 +793,7 @@ function phone(digits: string): string {
 let quotes: any[] = [];
 let tenantInfo: {
   name: string; whatsapp: string | null; legalName: string | null; cnpj: string | null; privacyEmail: string | null; notifyEmails?: string[];
+  brand?: Brand;
 } | undefined;
 
 function showNewQuotes(count: number): void {
@@ -1099,6 +1106,7 @@ async function loadTenantInfo(): Promise<void> {
   try {
     tenantInfo = await api("/v1/tenant");
     showWhatsappNote();
+    showSideLogo();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) showLogin(error.message);
   }
@@ -1143,10 +1151,14 @@ function clearOperationEdits(): void {
 }
 async function loadOperation(): Promise<void> {
   formMessage("#operationMsg", "");
+  formMessage("#brandMsg", "");
   clearOperationEdits();
   fillOperation();
+  fillBrand();
+  void loadMyPlan();
   await loadTenantInfo();
   fillOperation();
+  fillBrand();
 }
 $("#operationForm").addEventListener("input", (event) => {
   (event.target as HTMLInputElement).dataset.edited = "1";
@@ -1179,6 +1191,165 @@ $("#operationForm").addEventListener("submit", async (event) => {
 });
 
 // ---------------------------------------------------------------------------
+// Aparência (owners): logo, main color and welcome line of the customer page; the logo also tops the panel menu.
+const DEFAULT_COLOR = "#185c46";
+function showSideLogo(): void {
+  const url = tenantInfo?.brand?.logoUrl;
+  $("#sideLogo").hidden = !url;
+  $("#sideBrand").hidden = Boolean(url);
+  if (url) ($("#sideLogoImg") as HTMLImageElement).src = url;
+  ($("#sideLogoImg") as HTMLImageElement).alt = tenantInfo?.name ?? "";
+}
+function showLogoPreview(): void {
+  const url = tenantInfo?.brand?.logoUrl;
+  const box = $("#logoPreview");
+  box.replaceChildren();
+  if (url) { const img = document.createElement("img"); img.src = url; img.alt = "Logo atual"; box.append(img); }
+  else { const none = document.createElement("span"); none.className = "muted"; none.textContent = "Sem logo"; box.append(none); }
+  $("#logoRemove").hidden = !url;
+  updateBrandPreview();
+}
+function fillBrand(): void {
+  const brand = tenantInfo?.brand;
+  ($("#brandColor") as HTMLInputElement).value = brand?.color ?? DEFAULT_COLOR;
+  ($("#brandColorText") as HTMLInputElement).value = brand?.color ?? "";
+  ($("#brandWelcome") as HTMLInputElement).value = brand?.welcome ?? "";
+  $("#brandView").setAttribute("href", ($("#customerLink") as HTMLInputElement).value || "/estimar/");
+  showLogoPreview();
+}
+function chosenColor(): string | null {
+  const text = ($("#brandColorText") as HTMLInputElement).value.trim().toLowerCase();
+  return text ? (text.startsWith("#") ? text : "#" + text) : null;
+}
+function updateBrandPreview(): void {
+  const color = chosenColor();
+  applyBrand($("#brandPreview"), color && /^#[0-9a-f]{6}$/.test(color) ? color : DEFAULT_COLOR);
+  const name = tenantInfo?.name ?? current?.tenant.name ?? "Sua empresa";
+  $("#pvName").textContent = name;
+  const mark = $("#pvLogo");
+  mark.replaceChildren();
+  mark.classList.toggle("hasimg", Boolean(tenantInfo?.brand?.logoUrl));
+  const url = tenantInfo?.brand?.logoUrl;
+  if (url) { const img = document.createElement("img"); img.src = url; img.alt = ""; mark.append(img); }
+  else mark.textContent = name.charAt(0).toUpperCase();
+}
+$("#brandColor").addEventListener("input", () => {
+  ($("#brandColorText") as HTMLInputElement).value = ($("#brandColor") as HTMLInputElement).value;
+  updateBrandPreview();
+});
+$("#brandColorText").addEventListener("input", () => {
+  const color = chosenColor();
+  if (color && /^#[0-9a-f]{6}$/.test(color)) ($("#brandColor") as HTMLInputElement).value = color;
+  updateBrandPreview();
+});
+$("#brandColorReset").addEventListener("click", () => {
+  ($("#brandColorText") as HTMLInputElement).value = "";
+  ($("#brandColor") as HTMLInputElement).value = DEFAULT_COLOR;
+  updateBrandPreview();
+});
+$("#brandForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = (event.currentTarget as HTMLFormElement).querySelector("button[type=submit]") as HTMLButtonElement;
+  const color = chosenColor();
+  if (color && !/^#[0-9a-f]{6}$/.test(color)) { formMessage("#brandMsg", "Use uma cor no formato #185c46, ou escolha no quadrado colorido."); return; }
+  button.disabled = true;
+  try {
+    tenantInfo = await api("/v1/tenant/brand", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ color, welcome: ($("#brandWelcome") as HTMLInputElement).value }),
+    });
+    fillBrand();
+    formMessage("#brandMsg", "Aparência salva. A página do cliente e o código do site já usam a nova aparência.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#brandMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
+  } finally { button.disabled = false; }
+});
+/** Any picture works: the browser scales it down to at most 480 px and sends a PNG (keeps transparency). */
+async function shrinkLogo(file: File): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Não foi possível ler a imagem.")), "image/png"));
+}
+$("#logoFile").addEventListener("change", async (event) => {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  formMessage("#brandMsg", "Enviando o logo...", true);
+  try {
+    const form = new FormData();
+    form.append("logo", await shrinkLogo(file), "logo.png");
+    tenantInfo = await api("/v1/tenant/logo", { method: "PUT", body: form });
+    showLogoPreview();
+    showSideLogo();
+    formMessage("#brandMsg", "Logo salvo.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#brandMsg", error instanceof Error ? error.message : "Não foi possível enviar o logo. Tente uma imagem PNG ou JPG.");
+  }
+});
+$("#logoRemove").addEventListener("click", async () => {
+  if (!confirm("Remover o logo? A página do cliente passa a mostrar a inicial do nome.")) return;
+  try {
+    tenantInfo = await api("/v1/tenant/logo", { method: "DELETE" });
+    showLogoPreview();
+    showSideLogo();
+    formMessage("#brandMsg", "Logo removido.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#brandMsg", error instanceof Error ? error.message : "Não foi possível remover.");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Link e site: the customer link, a QR code and one line of code for the company's site (embed.js), per unit.
+function sharePath(): string {
+  const unit = units.find((u) => u.id === workUnit());
+  return unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
+}
+function embedCode(mode: "botao" | "pagina"): string {
+  const params = new URL(sharePath(), location.origin).searchParams;
+  const attrs = ['src="' + location.origin + '/embed.js"', 'data-empresa="' + esc(params.get("empresa") ?? tenantId) + '"'];
+  if (params.get("unidade")) attrs.push('data-unidade="' + esc(params.get("unidade")!) + '"');
+  if (mode === "pagina") attrs.push('data-modo="pagina"');
+  return "<script " + attrs.join(" ") + " async></script>";
+}
+function renderShare(): void {
+  const link = location.origin + sharePath();
+  ($("#shareLink") as HTMLInputElement).value = link;
+  $("#shareOpen").setAttribute("href", link);
+  ($("#shareButtonCode") as HTMLTextAreaElement).value = embedCode("botao");
+  ($("#shareInlineCode") as HTMLTextAreaElement).value = embedCode("pagina");
+  $("#shareOrigin").textContent = location.origin;
+  const unit = units.find((u) => u.id === workUnit());
+  $("#shareUnitNote").textContent = unit ? "Link, QR Code e código da unidade " + unit.name + ". Troque a unidade no topo da tela para ver os de outra." : "";
+  void import("qrcode").then((QR) => QR.toCanvas($("#shareQr") as HTMLCanvasElement, link, { width: 200, margin: 1, color: { dark: "#18221f", light: "#ffffff" } }))
+    .catch(() => formMessage("#shareMsg", "Não foi possível gerar o QR Code agora. O link continua valendo."));
+}
+$("#shareQrDownload").addEventListener("click", async () => {
+  const QR = await import("qrcode");
+  const url = await QR.toDataURL(($("#shareLink") as HTMLInputElement).value, { width: 1200, margin: 2 });
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "qrcode-estimativa.png";
+  a.click();
+});
+document.querySelectorAll<HTMLButtonElement>("#share [data-copy]").forEach((button) => button.addEventListener("click", async () => {
+  const field = $(button.dataset.copy!) as HTMLInputElement | HTMLTextAreaElement;
+  try { await navigator.clipboard.writeText(field.value); }
+  catch { field.select(); document.execCommand("copy"); }
+  const label = button.textContent;
+  button.textContent = "Copiado";
+  setTimeout(() => { button.textContent = label; }, 2000);
+}));
+
+// ---------------------------------------------------------------------------
 // Units: picker at the top, links and catalog by unit, Unidades screen (owners).
 const pickKey = () => "boxly-unit:" + tenantId;
 async function loadUnits(): Promise<void> {
@@ -1204,6 +1375,7 @@ async function loadUnits(): Promise<void> {
 }
 /** Customer link, estimator and notes follow the unit being worked on. */
 function updateUnitContext(): void {
+  if (document.getElementById("share")?.classList.contains("active")) renderShare();
   const unit = units.find((u) => u.id === workUnit());
   const path = unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
   const link = location.origin + path;
@@ -1321,29 +1493,40 @@ function billingBadge(b: Billing): string {
   if (b.daysLeft !== null && b.daysLeft <= 5) return '<span class="badge new">' + (b.daysLeft === 0 ? "Vence hoje" : "Vence em " + b.daysLeft + (b.daysLeft === 1 ? " dia" : " dias")) + '</span><small>' + dateBR(b.paidUntil) + '</small>';
   return '<span class="badge">Em dia</span><small>vence em ' + dateBR(b.paidUntil) + '</small>';
 }
-function usageCell(t: any): string {
-  const allowance = PLAN_ESTIMATES[t.billing.plan ?? ""];
-  const over = allowance !== undefined && t.estimatesMonth > allowance;
-  return '<span class="usage' + (over ? " over" : "") + '">' + t.estimatesMonth + (allowance ? " de " + allowance : "") + (t.estimatesMonth === 1 ? " estimativa" : " estimativas") + '</span>' +
-    (over ? '<small>' + (t.estimatesMonth - allowance!) + ' acima do plano</small>' : "") + '<small>30 dias: ' + t.quotes30d + (t.quotes30d === 1 ? " cotação" : " cotações") + '</small>';
+/** One limit as a bar: green, yellow from 80%, red above the limit; grey when unlimited. */
+function meter(label: string, used: number, limit: number | null, own = false): string {
+  const ratio = limit === null ? 0 : limit === 0 ? (used > 0 ? 2 : 1) : used / limit;
+  const tone = limit === null ? "free" : ratio > 1 ? "over" : ratio >= 0.8 ? "warn" : "ok";
+  const width = limit === null ? 100 : Math.min(100, Math.round(ratio * 100));
+  return '<div class="meter ' + tone + '"><b>' + label + '</b><span>' + used + (limit === null ? " · sem limite" : " de " + limit) + (own ? " *" : "") + '</span><i><em style="width:' + width + '%"></em></i>' +
+    (tone === "over" ? "<small>" + (used - limit!) + " acima do limite</small>" : "") + "</div>";
+}
+const shortDate = (iso: string) => iso.slice(8, 10) + "/" + iso.slice(5, 7);
+function usageMeters(p: any, quotes30d?: number): string {
+  const own = p.overrides ?? {};
+  return '<div class="meters">' + meter("Unidades", p.usage.units, p.limits.units, own.maxUnits != null) + meter("Equipe", p.usage.members, p.limits.members, own.maxMembers != null) +
+    meter("Estimativas", p.usage.estimates, p.limits.estimates, own.maxEstimates != null) +
+    '<small class="muted">Ciclo ' + shortDate(p.cycle.start) + " a " + shortDate(p.cycle.end) + (p.limits.blockEstimates ? " · bloqueia ao atingir" : "") +
+    (quotes30d !== undefined ? " · 30 dias: " + quotes30d + (quotes30d === 1 ? " cotação" : " cotações") : "") + (Object.values(own).some((v) => v != null) ? " · * limite desta empresa" : "") + "</small></div>";
 }
 async function loadCompanies(): Promise<void> {
   try {
-    const data = await api("/v1/admin/tenants");
+    const [data] = await Promise.all([api("/v1/admin/tenants"), loadPlans()]);
+    fillPlanSelect($("#companyPlan") as HTMLSelectElement, null);
     companies = data.tenants;
     $("#companyRows").innerHTML = companies.map((t: any) => '<tr><td><strong>' + esc(t.name) + '</strong><small>' + esc(t.id) + ' · desde ' +
       new Date(t.createdAt).toLocaleDateString("pt-BR") + '</small></td><td>' + (t.owners.length ? t.owners.map(esc).join("<br>") : '<span class="muted">Sem dono</span>') +
-      '</td><td>' + (t.billing.plan ? '<strong>' + esc(PLAN_NAMES[t.billing.plan] ?? t.billing.plan) + '</strong>' + (typeof t.billing.planPrice === "number" ? " · " + brl(t.billing.planPrice) : "") + "<br>" : "") +
-      billingBadge(t.billing) + '</td><td>' + usageCell(t) + '</td><td>' + t.members + (t.members === 1 ? " pessoa" : " pessoas") + ' · ' + t.units + (t.units === 1 ? " unidade" : " unidades") +
+      '</td><td>' + (t.billing.plan ? '<strong>' + esc(t.billing.planName ?? t.billing.plan) + '</strong>' + (typeof t.billing.planPrice === "number" ? " · " + brl(t.billing.planPrice) : "") + "<br>" : '<span class="muted">Sem plano</span><br>') +
+      billingBadge(t.billing) + '</td><td>' + usageMeters(t.plan, t.quotes30d) +
       '</td><td><a href="' + esc(t.customerPath) + '" target="_blank" rel="noopener">' + esc(t.customerPath) + '</a></td><td><div class="companyactions">' +
       (t.billing.paidUntil ? '<button class="btn light paid" type="button" data-id="' + esc(t.id) + '">Pagamento recebido</button>' : "") +
-      '<button class="btn light billing" type="button" data-id="' + esc(t.id) + '">Cobrança</button></div></td></tr>').join("") ||
-      '<tr><td colspan="7" class="muted">Nenhuma empresa.</td></tr>';
+      '<button class="btn light billing" type="button" data-id="' + esc(t.id) + '">Plano e cobrança</button></div></td></tr>').join("") ||
+      '<tr><td colspan="6" class="muted">Nenhuma empresa.</td></tr>';
     document.querySelectorAll<HTMLButtonElement>("#companyRows .paid").forEach((button) => button.addEventListener("click", () => void recordPayment(button.dataset.id!)));
     document.querySelectorAll<HTMLButtonElement>("#companyRows .billing").forEach((button) => button.addEventListener("click", () => openBilling(button.dataset.id!)));
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
-    $("#companyRows").innerHTML = '<tr><td colspan="7">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
+    $("#companyRows").innerHTML = '<tr><td colspan="6">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
   }
 }
 async function recordPayment(id: string): Promise<void> {
@@ -1364,8 +1547,13 @@ function openBilling(id: string): void {
   const company = companies.find((t) => t.id === id);
   if (!company) return;
   billingCompanyId = id;
-  $("#billingTitle").textContent = "Cobrança · " + company.name;
-  ($("#billingPlan") as HTMLSelectElement).value = company.billing.plan ?? "";
+  $("#billingTitle").textContent = "Plano e cobrança · " + company.name;
+  fillPlanSelect($("#billingPlan") as HTMLSelectElement, company.billing.plan);
+  const own = company.plan.overrides;
+  ($("#billingMaxUnits") as HTMLInputElement).value = own.maxUnits ?? "";
+  ($("#billingMaxMembers") as HTMLInputElement).value = own.maxMembers ?? "";
+  ($("#billingMaxEstimates") as HTMLInputElement).value = own.maxEstimates ?? "";
+  limitPlaceholders();
   ($("#billingPrice") as HTMLInputElement).value = typeof company.billing.planPrice === "number" ? String(company.billing.planPrice) : "";
   ($("#billingPayUrl") as HTMLInputElement).value = company.billing.paymentUrl ?? "";
   ($("#billingDue") as HTMLInputElement).value = company.billing.paidUntil ?? "";
@@ -1376,9 +1564,19 @@ function openBilling(id: string): void {
 // Choosing a plan fills in its list price when the price is still empty.
 document.querySelectorAll<HTMLSelectElement>(".planpick").forEach((select) => select.addEventListener("change", () => {
   const price = select.closest("form")!.querySelector<HTMLInputElement>('input[type="number"]')!;
-  const listPrice = PLAN_PRICES[select.value];
+  const listPrice = plans.find((p) => p.id === select.value)?.price;
   if (listPrice && !price.value) price.value = String(listPrice);
+  if (select.id === "billingPlan") limitPlaceholders();
 }));
+/** Blank company limits show the plan's own. */
+function limitPlaceholders(): void {
+  const plan = plans.find((p) => p.id === ($("#billingPlan") as HTMLSelectElement).value);
+  const text = (value: number | null | undefined) => "Do plano: " + (value === null || value === undefined ? "sem limite" : value);
+  ($("#billingMaxUnits") as HTMLInputElement).placeholder = text(plan?.maxUnits);
+  ($("#billingMaxMembers") as HTMLInputElement).placeholder = text(plan?.maxMembers);
+  ($("#billingMaxEstimates") as HTMLInputElement).placeholder = text(plan?.maxEstimates);
+}
+const limitValue = (selector: string) => { const v = ($(selector) as HTMLInputElement).value.trim(); return v === "" ? null : Number(v); };
 $("#billingCancel").addEventListener("click", () => { $("#billingCard").hidden = true; billingCompanyId = null; });
 $("#billingForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1390,6 +1588,7 @@ $("#billingForm").addEventListener("submit", async (event) => {
     planPrice: price ? Number(price) : null,
     paymentUrl: ($("#billingPayUrl") as HTMLInputElement).value.trim() || null,
     paidUntil: ($("#billingDue") as HTMLInputElement).value || null,
+    maxUnits: limitValue("#billingMaxUnits"), maxMembers: limitValue("#billingMaxMembers"), maxEstimates: limitValue("#billingMaxEstimates"),
   };
   button.disabled = true;
   try {
@@ -1399,7 +1598,7 @@ $("#billingForm").addEventListener("submit", async (event) => {
     await loadCompanies();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
-    formMessage("#billingMsg", error instanceof Error ? error.message : "Não foi possível salvar a cobrança.");
+    formMessage("#billingMsg", error instanceof Error ? error.message : "Não foi possível salvar o plano e a cobrança.");
   } finally { button.disabled = false; }
 });
 $("#companyForm").addEventListener("submit", async (event) => {
@@ -1452,6 +1651,108 @@ $("#closeCompanyResult").addEventListener("click", () => {
   $("#companyResult").hidden = true;
   ($("#companyMessage") as HTMLTextAreaElement).value = "";
 });
+
+// ---------------------------------------------------------------------------
+// Planos (platform admin): what each plan costs and allows.
+interface PlanRow { id: string; name: string; price: number | null; maxUnits: number | null; maxMembers: number | null; maxEstimates: number | null; blockEstimates: boolean; active: boolean; companies: number }
+let plans: PlanRow[] = [];
+let editingPlanId: string | null = null;
+async function loadPlans(): Promise<void> {
+  try { plans = (await api("/v1/admin/plans")).plans; }
+  catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    $("#planRows").innerHTML = '<tr><td colspan="7">' + esc(error instanceof Error ? error.message : "Não foi possível carregar os planos.") + "</td></tr>";
+  }
+}
+/** Active plans, plus the company's own plan when it was retired. */
+function fillPlanSelect(select: HTMLSelectElement, currentPlan: string | null | undefined): void {
+  const options = plans.filter((p) => p.active || p.id === currentPlan);
+  select.innerHTML = '<option value="">Sem plano</option>' + options.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + (p.price !== null ? " · " + brl(p.price) : "") + (p.active ? "" : " (fora de venda)") + "</option>").join("");
+  if (currentPlan && !options.some((p) => p.id === currentPlan)) select.insertAdjacentHTML("beforeend", '<option value="' + esc(currentPlan) + '">' + esc(currentPlan) + "</option>");
+  select.value = currentPlan ?? "";
+}
+const limitText = (value: number | null) => value === null ? '<span class="muted">Sem limite</span>' : String(value);
+function renderPlans(): void {
+  $("#planRows").innerHTML = plans.map((p) => '<tr' + (p.active ? "" : ' class="planoff"') + '><td><strong>' + esc(p.name) + "</strong><small>" + esc(p.id) + (p.active ? "" : " · fora de venda") + "</small></td><td>" +
+    (p.price !== null ? brl(p.price) : '<span class="muted">A combinar</span>') + "</td><td>" + limitText(p.maxUnits) + "</td><td>" + limitText(p.maxMembers) + "</td><td>" + limitText(p.maxEstimates) +
+    (p.maxEstimates !== null ? "<small>" + (p.blockEstimates ? "bloqueia ao atingir" : "avisa e continua") + "</small>" : "") + "</td><td>" + p.companies +
+    '</td><td><button class="btn light editplan" type="button" data-id="' + esc(p.id) + '">Editar</button></td></tr>').join("") || '<tr><td colspan="7" class="muted">Nenhum plano.</td></tr>';
+  document.querySelectorAll<HTMLButtonElement>("#planRows .editplan").forEach((button) => button.addEventListener("click", () => editPlan(button.dataset.id!)));
+}
+const planInput = (id: string) => $(id) as HTMLInputElement;
+function editPlan(id: string): void {
+  const plan = plans.find((p) => p.id === id);
+  if (!plan) return;
+  editingPlanId = id;
+  $("#planFormTitle").textContent = "Editar plano " + plan.name;
+  planInput("#planName").value = plan.name;
+  planInput("#planPrice").value = plan.price === null ? "" : String(plan.price);
+  planInput("#planMaxUnits").value = plan.maxUnits === null ? "" : String(plan.maxUnits);
+  planInput("#planMaxMembers").value = plan.maxMembers === null ? "" : String(plan.maxMembers);
+  planInput("#planMaxEstimates").value = plan.maxEstimates === null ? "" : String(plan.maxEstimates);
+  planInput("#planBlock").checked = plan.blockEstimates;
+  planInput("#planActive").checked = plan.active;
+  $("#planSubmit").textContent = "Salvar plano";
+  $("#planCancel").hidden = false;
+  formMessage("#planMsg", plan.companies ? "Este plano tem " + plan.companies + (plan.companies === 1 ? " empresa" : " empresas") + ". Os limites novos valem para elas na hora; o preço novo, só para as próximas." : "");
+  $("#planCard").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function endPlanEdit(): void {
+  editingPlanId = null;
+  ($("#planForm") as HTMLFormElement).reset();
+  $("#planFormTitle").textContent = "Novo plano";
+  $("#planSubmit").textContent = "Criar plano";
+  $("#planCancel").hidden = true;
+}
+$("#planCancel").addEventListener("click", () => { endPlanEdit(); formMessage("#planMsg", ""); });
+$("#planForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const number = (id: string) => { const v = planInput(id).value.trim(); return v === "" ? null : Number(v); };
+  const payload = {
+    name: planInput("#planName").value, price: number("#planPrice"),
+    maxUnits: number("#planMaxUnits"), maxMembers: number("#planMaxMembers"), maxEstimates: number("#planMaxEstimates"),
+    blockEstimates: planInput("#planBlock").checked, active: planInput("#planActive").checked,
+  };
+  const button = $("#planSubmit") as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    const editing = editingPlanId;
+    plans = (await api(editing ? "/v1/admin/plans/" + encodeURIComponent(editing) : "/v1/admin/plans", { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) })).plans;
+    endPlanEdit();
+    renderPlans();
+    formMessage("#planMsg", editing ? "Plano " + payload.name.trim() + " salvo." : "Plano " + payload.name.trim() + " criado. Ele já aparece na escolha de plano das empresas.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#planMsg", error instanceof Error ? error.message : "Não foi possível salvar o plano.");
+  } finally { button.disabled = false; }
+});
+
+// Seu plano (owners): use against the limits in Operação, and a warning on the home near the allowance.
+async function loadMyPlan(): Promise<void> {
+  const owner = document.body.classList.contains("is-owner");
+  if (!owner) { $("#planAlert").hidden = true; return; }
+  let status: any;
+  try { status = await api("/v1/plan"); } catch { return; }
+  const billing = current?.tenant.billing;
+  $("#planUsageCard").hidden = false;
+  $("#planUsage").innerHTML = '<p style="margin:0 0 10px"><b>' + esc(status.plan?.name ?? "Sem plano definido") + "</b>" +
+    (typeof billing?.planPrice === "number" ? " · " + brl(billing.planPrice) : "") + "</p>" + usageMeters(status);
+  const { estimates } = status.limits;
+  const used = status.usage.estimates;
+  const alert = $("#planAlert");
+  alert.hidden = true;
+  if (estimates === null || estimates === undefined || used < estimates * 0.8) return;
+  const until = " (o ciclo vai até " + dateBR(status.cycle.end) + ")";
+  const name = status.plan ? "do plano " + status.plan.name : "do seu plano";
+  const count = estimates + (estimates === 1 ? " estimativa" : " estimativas");
+  alert.textContent = used < estimates
+    ? "Você já usou " + used + " de " + estimates + " estimativas " + name + " neste ciclo" + until + "."
+    : status.limits.blockEstimates
+      ? "Você chegou ao limite de " + count + " " + name + " neste ciclo. Novas estimativas ficam pausadas até " + dateBR(status.cycle.end) + ". Para ampliar, fale com a Boxly."
+      : "Você passou do limite de " + count + " " + name + " neste ciclo (" + used + " até agora). O atendimento continua normalmente; para ampliar o plano, fale com a Boxly.";
+  alert.classList.toggle("over", used >= estimates);
+  alert.hidden = false;
+}
 
 async function init(): Promise<void> {
   const params = new URLSearchParams(location.search);

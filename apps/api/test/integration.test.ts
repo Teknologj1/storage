@@ -96,7 +96,7 @@ test("operator login: wrong password is refused; the session lives in HttpOnly c
   const ok = await login(OWNER);
   assert.equal(ok.statusCode, 200, ok.body);
   assert.deepEqual(ok.json().tenant, { id: "demo-tenant", name: "Operação de demonstração", role: "owner", unitId: null, customerPath: "/estimar/",
-    billing: { paidUntil: null, daysLeft: null, blocked: false, plan: null, planPrice: null, paymentUrl: null } });
+    billing: { paidUntil: null, daysLeft: null, blocked: false, plan: null, planName: null, planPrice: null, paymentUrl: null } });
   const setCookie = ([] as string[]).concat(ok.headers["set-cookie"] ?? []);
   assert.equal(setCookie.length, 2);
   for (const cookie of setCookie) assert.match(cookie, /; Path=\/api; Max-Age=\d+; HttpOnly; SameSite=Lax/);
@@ -539,7 +539,7 @@ test("owners delete a quote: contact data and old photos go, recent photos back 
 
 test("row level security is on for every table (Supabase Data API sees nothing)", { skip }, async () => {
   const result = await db.query("SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname");
-  assert.equal(result.rows.length, 11);
+  assert.equal(result.rows.length, 12);
   for (const row of result.rows) assert.equal(row.relrowsecurity, true, row.relname);
 });
 
@@ -685,12 +685,13 @@ test("platform admin creates a company with its first owner; nobody else can", {
   assert.equal(created.statusCode, 201, created.body);
   const { billing: newBilling, ...newTenant } = created.json().tenant;
   assert.deepEqual(newTenant, { id: REDE, name: "Rede Guarda Tudo", customerPath: "/estimar/?empresa=" + REDE });
-  assert.deepEqual(newBilling, { plan: null, planPrice: null, paymentUrl: null, paidUntil: null, daysLeft: null, blocked: false });
+  assert.deepEqual(newBilling, { plan: null, planName: null, planPrice: null, paymentUrl: null, paidUntil: null, daysLeft: null, blocked: false });
   assert.equal(created.json().owner.account, "created");
   const again = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede Guarda Tudo", ownerEmail: "x@rede.test" } });
   assert.equal(again.json().error, "tenant_exists");
 
   const list = await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: admin } });
+  assert.equal(list.statusCode, 200, list.body);
   const rede = list.json().tenants.find((t: { id: string }) => t.id === REDE);
   assert.deepEqual({ owners: rede.owners, units: rede.units, members: rede.members }, { owners: [REDE_OWNER], units: 1, members: 1 });
 
@@ -829,9 +830,9 @@ test("billing: the day after the due date unpaid the company is blocked; a recor
   // Due today: still open, with a warning for the owner.
   const set = await patch({ plan: "profissional", planPrice: 497, paymentUrl: link, paidUntil: today });
   assert.equal(set.statusCode, 200, set.body);
-  assert.deepEqual(set.json().billing, { plan: "profissional", planPrice: 497, paymentUrl: link, paidUntil: today, daysLeft: 0, blocked: false });
+  assert.deepEqual(set.json().billing, { plan: "profissional", planName: "Profissional", planPrice: 497, paymentUrl: link, paidUntil: today, daysLeft: 0, blocked: false });
   const due = (await app.inject({ method: "GET", url: "/api/v1/auth/session", headers: { cookie: owner } })).json();
-  assert.deepEqual(due.tenant.billing, { paidUntil: today, daysLeft: 0, blocked: false, plan: "profissional", planPrice: 497, paymentUrl: link });
+  assert.deepEqual(due.tenant.billing, { paidUntil: today, daysLeft: 0, blocked: false, plan: "profissional", planName: "Profissional", planPrice: 497, paymentUrl: link });
   assert.equal((await app.inject({ method: "GET", url: "/api/v1/boxes", headers: { cookie: owner } })).statusCode, 200);
   const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE }, remoteAddress: "10.0.11.9" }));
 
@@ -857,7 +858,8 @@ test("billing: the day after the due date unpaid the company is blocked; a recor
   const list = (await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: admin } })).json();
   const rede = list.tenants.find((t: { id: string }) => t.id === REDE);
   assert.equal(rede.billing.blocked, true);
-  assert.ok(rede.estimatesMonth >= 1);
+  assert.ok(rede.plan.usage.estimates >= 1);
+  assert.equal(rede.plan.limits.units, 3);
 
   // Paid late: the month counts from today.
   assert.equal((await app.inject({ method: "POST", url: `/api/v1/admin/tenants/${REDE}/payments`, headers: jsonHeaders(admin), payload: { months: 0 } })).statusCode, 400);
@@ -872,4 +874,157 @@ test("billing: the day after the due date unpaid the company is blocked; a recor
   assert.equal(again.json().billing.paidUntil, yearAfter);
   // No due date: not billed, never blocked.
   assert.deepEqual((await patch({ paidUntil: null })).json().billing.daysLeft, null);
+});
+
+test("usage cycle: from the due day to the day before the next one; no due date, the calendar month", async () => {
+  const { usageCycle } = await import("../src/persistence.js");
+  assert.deepEqual(usageCycle("2026-03-15", "2026-12-17"), { start: "2026-12-15", end: "2027-01-14" });
+  assert.deepEqual(usageCycle("2026-03-15", "2026-12-10"), { start: "2026-11-15", end: "2026-12-14" });
+  assert.deepEqual(usageCycle("2026-03-15", "2026-12-15"), { start: "2026-12-15", end: "2027-01-14" });
+  assert.deepEqual(usageCycle("2026-05-20", "2027-01-05"), { start: "2026-12-20", end: "2027-01-19" });
+  assert.deepEqual(usageCycle("2026-01-31", "2027-02-27"), { start: "2027-01-31", end: "2027-02-27" });
+  assert.deepEqual(usageCycle("2026-01-31", "2027-03-01"), { start: "2027-02-28", end: "2027-03-30" });
+  assert.deepEqual(usageCycle(null, "2027-02-10"), { start: "2027-02-01", end: "2027-02-28" });
+});
+
+test("plans: the platform admin sets what each plan allows; companies at a limit add no more", { skip }, async () => {
+  await db.query("DELETE FROM rate_limits");
+  const admin = cookiesOf(await login(OWNER, PASSWORD, "10.0.13.1"));
+  const owner = cookiesOf(await login(REDE_OWNER, "Senha-forte-123", "10.0.13.2"));
+  const plans = (cookie = admin) => app.inject({ method: "GET", url: "/api/v1/admin/plans", headers: { cookie } });
+  const newPlan = (payload: object) => app.inject({ method: "POST", url: "/api/v1/admin/plans", headers: jsonHeaders(admin), payload });
+  const editPlan = (id: string, payload: object) => app.inject({ method: "PATCH", url: `/api/v1/admin/plans/${id}`, headers: jsonHeaders(admin), payload });
+  const company = (payload: object) => app.inject({ method: "PATCH", url: `/api/v1/admin/tenants/${REDE}`, headers: jsonHeaders(admin), payload });
+  const myPlan = async () => (await app.inject({ method: "GET", url: "/api/v1/plan", headers: { cookie: owner } })).json();
+
+  assert.equal((await plans(owner)).json().error, "platform_admin_required");
+  const seeded = (await plans()).json().plans;
+  assert.deepEqual(seeded.map((p: { id: string }) => p.id), ["essencial", "profissional", "rede", "cortesia"]);
+  assert.deepEqual(seeded[0], { id: "essencial", name: "Essencial", price: 297, maxUnits: 1, maxMembers: 3, maxEstimates: 150, blockEstimates: false, active: true, sort: 1, companies: 0 });
+  assert.equal(seeded[1].companies, 1);
+
+  assert.equal((await newPlan({ name: "X" })).json().error, "invalid_plan_name");
+  assert.equal((await newPlan({ name: "Teste", maxUnits: -1 })).json().error, "invalid_limit");
+  assert.equal((await newPlan({ name: "Teste", price: "caro" })).json().error, "invalid_plan_price");
+  const created = await newPlan({ name: "Teste Bloqueio", price: 99, maxUnits: 1, maxMembers: 1, maxEstimates: 0, blockEstimates: true });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.ok(created.json().plans.some((p: { id: string; maxEstimates: number }) => p.id === "teste-bloqueio" && p.maxEstimates === 0));
+  assert.equal((await newPlan({ name: "Teste Bloqueio" })).statusCode, 409);
+  assert.equal((await editPlan("nao-existe", { name: "Nada" })).statusCode, 404);
+
+  // A new plan price does not change what a company already pays.
+  const repriced = await editPlan("profissional", { price: 597 });
+  assert.equal(repriced.json().plans.find((p: { id: string }) => p.id === "profissional").price, 597);
+  const companies = (await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: admin } })).json().tenants;
+  const rede = companies.find((t: { id: string }) => t.id === REDE);
+  assert.deepEqual([rede.billing.planPrice, rede.plan.plan.id, rede.plan.limits.units], [497, "profissional", 3]);
+
+  // Units: an override for this company; at the limit, no more units; what exists stays.
+  const status = await myPlan();
+  assert.equal(status.overrides, undefined);
+  assert.deepEqual(status.plan, { id: "profissional", name: "Profissional" });
+  const units = status.usage.units as number;
+  assert.equal((await company({ maxUnits: "três" })).json().error, "invalid_limit");
+  assert.equal((await company({ maxUnits: units })).json().plan.limits.units, units);
+  const addUnit = () => app.inject({ method: "POST", url: "/api/v1/units", headers: jsonHeaders(owner), payload: { name: "Filial Limite" } });
+  const refused = await addUnit();
+  assert.deepEqual([refused.statusCode, refused.json().error], [403, "plan_limit_units"]);
+  assert.match(refused.json().message, /plano Profissional permite \d+ unidade/);
+  await company({ maxUnits: units + 1 });
+  const extra = await addUnit();
+  assert.equal(extra.statusCode, 201, extra.body);
+  assert.equal((await app.inject({ method: "DELETE", url: `/api/v1/units/${extra.json().id}`, headers: { cookie: owner } })).statusCode, 200);
+  const cleared = (await company({ maxUnits: null })).json().plan;
+  assert.deepEqual([cleared.overrides.maxUnits, cleared.limits.units], [null, 3]);
+
+  // Team.
+  await company({ maxMembers: status.usage.members });
+  const member = await app.inject({ method: "POST", url: "/api/v1/team", headers: jsonHeaders(owner), payload: { email: "mais1@rede.test", role: "operator" } });
+  assert.deepEqual([member.statusCode, member.json().error], [403, "plan_limit_members"]);
+  await company({ maxMembers: "" });
+
+  // Estimates: by default the excess only shows; a plan may block it, for the customer and for the team.
+  await company({ plan: "teste-bloqueio" });
+  const customer = cookiesOf(await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE }, remoteAddress: "10.0.13.9" }));
+  const blockedCustomer = (await estimate("/api/public/v1", customer)).estimate;
+  assert.deepEqual([blockedCustomer.statusCode, blockedCustomer.json().error], [429, "plan_estimates_reached"]);
+  assert.match(blockedCustomer.json().message, /WhatsApp( \(\d\d\) \d{4,5}-\d{4})?\.$/);
+  const blockedTeam = (await estimate("/api/v1", owner)).estimate;
+  assert.match(blockedTeam.json().message, /0 estimativas neste ciclo \(até \d\d\/\d\d\/\d{4}\)/);
+  await editPlan("teste-bloqueio", { blockEstimates: false });
+  const over = (await estimate("/api/v1", owner)).estimate;
+  assert.equal(over.statusCode, 201, over.body);
+  const after = await myPlan();
+  assert.ok(after.usage.estimates > after.limits.estimates);
+
+  // An inactive plan stays on who has it; no other company can get it.
+  await editPlan("teste-bloqueio", { active: false });
+  assert.equal((await company({ plan: "teste-bloqueio", planPrice: 99 })).statusCode, 200);
+  const newCompany = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Sem Plano", ownerEmail: "dono@semplano.test", plan: "teste-bloqueio" } });
+  assert.equal(newCompany.json().error, "invalid_plan");
+  await company({ plan: "profissional", planPrice: 497 });
+});
+
+test("appearance: owners set color, welcome and logo; customer page and companies' sites read them", { skip }, async () => {
+  const owner = cookiesOf(await login(OTHER, "nova-senha-123", "10.0.20.1"));
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", payload: { color: "#ff0000" } })).statusCode, 401);
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", headers: { cookie: owner }, payload: { color: "vermelho" } })).json().error, "invalid_color");
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", headers: { cookie: owner }, payload: { color: "#FFCC00", welcome: "x".repeat(161) } })).json().error, "invalid_welcome");
+  const saved = await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", headers: { cookie: owner }, payload: { color: "#FFCC00", welcome: "  Olá!\nSomos a  Outra.  " } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(saved.json().brand, { color: "#ffcc00", welcome: "Olá! Somos a Outra.", logoUrl: null });
+
+  // Logo: images only, served publicly with a new address for each version.
+  const { headers, payload } = multipart(Buffer.from("not an image"));
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/logo", headers: { ...headers, cookie: owner }, payload })).statusCode, 415);
+  const png = multipart(PNG_A);
+  const uploaded = await app.inject({ method: "PUT", url: "/api/v1/tenant/logo", headers: { ...png.headers, cookie: owner }, payload: png.payload });
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const logoUrl: string = uploaded.json().brand.logoUrl;
+  assert.match(logoUrl, /^\/api\/public\/v1\/tenants\/outra\/logo\?v=\d+$/);
+  const logo = await app.inject({ method: "GET", url: logoUrl, headers: { origin: "https://site-da-empresa.com.br" } });
+  assert.equal(logo.statusCode, 200);
+  assert.equal(logo.headers["content-type"], "image/png");
+  assert.match(String(logo.headers["cache-control"]), /immutable/);
+  assert.deepEqual(logo.rawPayload, PNG_A);
+
+  // The customer page gets the appearance with the session; the button on the company's site reads it from any origin.
+  const session = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "outra" } });
+  assert.deepEqual(session.json().tenant.brand, { color: "#ffcc00", welcome: "Olá! Somos a Outra.", logoUrl });
+  assert.equal(session.json().tenant.notifyEmails, undefined);
+  const brand = await app.inject({ method: "GET", url: "/api/public/v1/tenants/outra/brand", headers: { origin: "https://site-da-empresa.com.br" } });
+  assert.equal(brand.statusCode, 200, brand.body);
+  assert.equal(brand.headers["access-control-allow-origin"], "*");
+  assert.equal(brand.json().color, "#ffcc00");
+  // Other routes still refuse foreign origins.
+  assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { origin: "https://site-da-empresa.com.br" }, payload: { tenantId: "outra" } })).statusCode, 403);
+
+  const removed = await app.inject({ method: "DELETE", url: "/api/v1/tenant/logo", headers: { cookie: owner } });
+  assert.equal(removed.json().brand.logoUrl, null);
+  assert.equal((await app.inject({ method: "GET", url: logoUrl })).statusCode, 404);
+});
+
+test("inside another company's site the customer session goes in a header, not in the blocked cookie", { skip }, async () => {
+  const opened = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "demo-tenant", embed: true } });
+  assert.equal(opened.statusCode, 201, opened.body);
+  const token: string = opened.json().sessionToken;
+  assert.match(token, /^[A-Za-z0-9_-]{40,}$/);
+  // A normal page never sees the token: it stays in the HttpOnly cookie.
+  assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "demo-tenant" } })).json().sessionToken, undefined);
+  // Opening again with the header keeps the same session.
+  const again = await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { "x-customer-session": token }, payload: { tenantId: "demo-tenant", embed: true } });
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.json().sessionToken, token);
+  // The whole flow works with the header alone, no cookie.
+  const photos = [];
+  for (const bytes of [PNG_A, PNG_B]) {
+    const { headers, payload } = multipart(bytes);
+    const upload = await app.inject({ method: "POST", url: "/api/public/v1/uploads", headers: { ...headers, "x-customer-session": token }, payload });
+    assert.equal(upload.statusCode, 201, upload.body);
+    photos.push({ assetId: upload.json().assetId, sha256: upload.json().sha256 });
+  }
+  const created = await app.inject({ method: "POST", url: "/api/public/v1/estimates", headers: { "x-customer-session": token }, payload: { consentAccepted: true, photos } });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${created.json().estimateId}`, headers: { "x-customer-session": token } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${created.json().estimateId}`, headers: { "x-customer-session": "x".repeat(43) } })).statusCode, 401);
 });
