@@ -1,4 +1,4 @@
-import { boxFloorAreaM2, boxVolumeM3, categoryLabel, formatNumber, itemVolumeM3, statusLabel, storageLabel } from "@espaco/estimation";
+import { STORAGE_MODES, TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel, storageFlags, storageLabel, storageMode, type StorageMode } from "@espaco/estimation";
 const API = "/api";
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
@@ -196,11 +196,11 @@ async function refreshEstimates(): Promise<void> {
 }
 
 /** Estimate detail (Histórico): numbers, box, items and how to store them, notes, and a link to its quote. */
-async function openEstimate(id: string): Promise<void> {
+async function openEstimate(id: string, fresh = false): Promise<void> {
   go("history");
   const detail = $("#estimateDetail");
   detail.hidden = false;
-  let e = estimates.find((item) => item.estimateId === id);
+  let e = fresh ? undefined : estimates.find((item) => item.estimateId === id);
   if (!e) {
     detail.innerHTML = '<p class="muted">Carregando estimativa...</p>';
     try { e = await api("/v1/estimates/" + encodeURIComponent(id)); }
@@ -212,9 +212,7 @@ async function openEstimate(id: string): Promise<void> {
   }
   const box = e.recommendation?.box;
   const used = box ? Math.min(100, Math.round(e.estimatedFloorAreaM2 / boxFloorAreaM2(box) * 100)) : null;
-  const items = (e.items ?? []).map((item: any) => '<tr><td>' + esc(categoryLabel(item.category)) + '</td><td>' + item.quantity + '</td><td>' +
-    [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + storageLabel(item) + '</td><td>' +
-    formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
+  const items = itemRows(e.items ?? []);
   detail.innerHTML =
     '<div class="qhead"><div><div class="muted">Estimativa de ' + (e.createdAt ? esc(dateTime(e.createdAt)) : "—") + (e.origin ? ' · ' + esc(ORIGIN[e.origin] ?? "") : "") +
     (multiUnit() && e.unitId ? ' · ' + esc(unitName(e.unitId)) : "") + '</div>' +
@@ -227,13 +225,13 @@ async function openEstimate(id: string): Promise<void> {
     (e.quote ? '<dt>Cotação</dt><dd>' + esc(e.quote.code) + ' · ' + esc(QUOTE_STATUS[e.quote.status] ?? e.quote.status) + '</dd>' : "") + '</dl>' +
     (e.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") +
     '<h3 style="margin-top:18px">Fotos</h3><div id="estimatePhotos"><p class="muted">Carregando fotos...</p></div></div>' +
-    '<div><h3>Itens</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Guardar</th><th>Volume</th></tr></thead><tbody>' +
-    (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
+    '<div id="estimateItems">' + itemsBlock("Itens", items) + '</div></div>';
   $("#closeEstimate").addEventListener("click", () => { detail.hidden = true; detail.replaceChildren(); });
   if (e.quote) {
     const quoteId = e.quote.id;
     $("#estimateQuote").addEventListener("click", () => { go("quotes"); void openQuote(quoteId); });
   }
+  wireItemEditing($("#estimateItems"), id, e.items ?? [], () => openEstimate(id, true), "Itens");
   detail.scrollIntoView({ behavior: "smooth", block: "start" });
   void showEstimatePhotos(id);
 }
@@ -860,9 +858,7 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
   const photos = data.photoIds.length
     ? '<div class="photos">' + data.photoIds.map((assetId, i) => '<a href="' + esc(photoUrl(assetId)) + '" target="_blank" rel="noopener" title="Abrir foto ' + (i + 1) + '"><img src="' + esc(photoUrl(assetId)) + '" alt="Foto ' + (i + 1) + ' enviada pelo cliente" loading="lazy"></a>').join("") + '</div><p class="muted">Guardadas por 30 dias a partir do pedido.</p>'
     : '<p class="muted">' + (data.photoCount ? "As fotos já foram excluídas pelo prazo de guarda." : "Nenhuma foto registrada para esta estimativa.") + '</p>';
-  const items = (estimate?.items ?? []).map((item: any) => '<tr><td>' + esc(categoryLabel(item.category)) + '</td><td>' + item.quantity + '</td><td>' +
-    [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + storageLabel(item) + '</td><td>' +
-    formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
+  const items = itemRows(estimate?.items ?? []);
   const box = estimate?.recommendation?.box;
   $("#quoteDetail").innerHTML =
     '<div class="qhead"><div><div class="muted">Pedido em ' + esc(dateTime(quote.createdAt)) + '</div><div class="qcode">' + esc(quote.code) + '</div></div><div class="linkrow">' +
@@ -878,11 +874,11 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     Object.entries(QUOTE_STATUS).map(([value, label]) => '<option value="' + value + '"' + (value === quote.status ? " selected" : "") + '>' + label + '</option>').join("") +
     '</select><label class="muted" for="qNotes">Observações da equipe</label><textarea id="qNotes" maxlength="2000" placeholder="Preço passado, data combinada, motivo da perda..."></textarea>' +
     '<div><button class="btn" type="submit">Salvar</button></div><p class="formmsg" id="quoteMsg" role="status" hidden></p></form></div>' +
-    '<div><h3>Fotos</h3>' + photos + '<h3 style="margin-top:18px">Itens confirmados pelo cliente</h3><div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Guardar</th><th>Volume</th></tr></thead><tbody>' +
-    (items || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div></div></div>';
+    '<div><h3>Fotos</h3>' + photos + '<div id="quoteItems" style="margin-top:18px">' + itemsBlock(ITEMS_TITLE, items) + '</div></div></div>';
   ($("#qNotes") as HTMLTextAreaElement).value = quote.notes ?? "";
   $("#closeQuote").addEventListener("click", () => { $("#quoteDetail").hidden = true; $("#quoteDetail").replaceChildren(); });
-  $("#quoteEstimate").addEventListener("click", () => void openEstimate(quote.estimateId));
+  $("#quoteEstimate").addEventListener("click", () => void openEstimate(quote.estimateId, true));
+  if (estimate) wireItemEditing($("#quoteItems"), quote.estimateId, estimate.items ?? [], () => openQuote(quote.id), ITEMS_TITLE);
   // Owners: removes the customer's contact data; the photos go back to the 24-hour rule and the estimate stays in the history.
   $("#deleteQuote").addEventListener("click", async (event) => {
     if (!confirm("Excluir a cotação " + quote.code + "? O nome, o WhatsApp e o e-mail do cliente são apagados, e as fotos são excluídas (ou ficam só até completar 24 horas do envio). A estimativa continua no histórico. Não dá para desfazer.")) return;
@@ -930,6 +926,171 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
       formMessage("#quoteMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
     } finally { button.disabled = false; }
   });
+}
+
+// ---------------------------------------------------------------------------
+// Item editing by the team (quote and estimate details): the same review route the customer uses, so the box,
+// the area and the notes are recalculated with the catalog of the estimate's unit.
+const ITEMS_TITLE = "Itens confirmados";
+const itemRows = (items: any[]) => items.map((item: any) => '<tr><td>' + esc(categoryLabel(item.category)) + '</td><td>' + item.quantity + '</td><td>' +
+  [item.dimensionsM.height, item.dimensionsM.length, item.dimensionsM.width].map(meters).join(" × ") + ' m</td><td>' + storageLabel(item) + '</td><td>' +
+  formatNumber(itemVolumeM3(item)) + ' m³</td></tr>').join("");
+function itemsBlock(title: string, rows: string): string {
+  return '<div class="itemshead"><h3>' + esc(title) + '</h3><button class="btn light small" type="button" data-edit-items>Editar itens</button></div>' +
+    '<div class="tablewrap"><table class="qitems"><thead><tr><th>Item</th><th>Qtd.</th><th>A × L × P</th><th>Guardar</th><th>Volume</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="5" class="muted">Sem itens.</td></tr>') + '</tbody></table></div>';
+}
+interface EditRow { base: any; name: HTMLInputElement; quantity: HTMLInputElement; height: HTMLInputElement; length: HTMLInputElement; width: HTMLInputElement; storage: HTMLSelectElement; volume: HTMLElement }
+function wireItemEditing(box: HTMLElement, estimateId: string, items: any[], reopen: () => Promise<void>, title: string): void {
+  box.querySelector<HTMLButtonElement>("[data-edit-items]")?.addEventListener("click", () => editItems(box, estimateId, items, reopen, title));
+}
+function editItems(box: HTMLElement, estimateId: string, items: any[], reopen: () => Promise<void>, title: string): void {
+  box.replaceChildren();
+  // While editing, the items column takes most of the width.
+  box.closest(".qgrid")?.classList.add("editing");
+  const head = document.createElement("div");
+  head.className = "itemshead";
+  const h3 = document.createElement("h3");
+  h3.textContent = "Editar " + title.toLowerCase();
+  head.append(h3);
+  const wrap = document.createElement("div");
+  wrap.className = "tablewrap";
+  const table = document.createElement("table");
+  table.className = "qitems qedit";
+  table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Em pé: apoiado na lateral, para caber num box menor">Guardar</th><th>Volume</th><th aria-label="Remover"></th></tr></thead>';
+  const body = document.createElement("tbody");
+  table.append(body);
+  wrap.append(table);
+  const rows: EditRow[] = [];
+  const totals = document.createElement("p");
+  totals.className = "muted qnote";
+  totals.setAttribute("role", "status");
+  const message = document.createElement("p");
+  message.className = "formmsg";
+  message.setAttribute("role", "alert");
+  message.hidden = true;
+  const number = (field: HTMLInputElement) => Number(field.value.replace(",", "."));
+  const edited = () => rows.map((row) => {
+    const name = row.name.value.trim().replace(/\s+/g, " ");
+    return {
+      ...row.base,
+      // An unchanged name keeps the original category (and its translation); a new one is stored as typed.
+      category: name === categoryLabel(row.base.category) ? row.base.category : name,
+      quantity: number(row.quantity) || 0, ...storageFlags(row.storage.value as StorageMode),
+      dimensionsM: { length: number(row.length) || 0, width: number(row.width) || 0, height: number(row.height) || 0 },
+    };
+  });
+  const refresh = () => {
+    const list = edited();
+    list.forEach((item, i) => { rows[i]!.volume.textContent = formatNumber(itemVolumeM3(item)) + " m³"; });
+    const space = estimateSpace(list);
+    totals.textContent = "Total: " + formatNumber(space.totalVolumeM3) + " m³ · área de piso estimada " + formatNumber(space.estimatedFloorAreaM2) + " m² (box de 2,5 m de altura). O box é escolhido ao salvar.";
+  };
+  const addRow = (item: any | null) => {
+    const base = item ?? { category: "", quantity: 1, dimensionsM: { length: 0, width: 0, height: 0 }, confidence: 1, stackable: false, evidence: "adicionado pela equipe" };
+    const tr = document.createElement("tr");
+    const input = (value: string, label: string, kind: "text" | "number") => {
+      const field = document.createElement("input");
+      field.type = kind === "text" ? "text" : "number";
+      if (kind === "number") { field.inputMode = "decimal"; field.step = "0.01"; field.min = "0"; }
+      field.value = value;
+      field.setAttribute("aria-label", label);
+      return field;
+    };
+    const name = input(item ? categoryLabel(base.category) : "", "Nome do item", "text");
+    name.maxLength = 80; name.placeholder = "Nome do item"; name.setAttribute("list", "teamTypicalItems");
+    const quantity = input(String(base.quantity), "Quantidade", "number");
+    quantity.step = "1"; quantity.inputMode = "numeric";
+    const height = input(base.dimensionsM.height ? String(base.dimensionsM.height) : "", "Altura em metros", "number");
+    const length = input(base.dimensionsM.length ? String(base.dimensionsM.length) : "", "Largura em metros", "number");
+    const width = input(base.dimensionsM.width ? String(base.dimensionsM.width) : "", "Profundidade em metros", "number");
+    const storage = document.createElement("select");
+    for (const option of STORAGE_MODES) storage.add(new Option(option.label, option.value));
+    storage.value = storageMode(base);
+    storage.setAttribute("aria-label", "Como guardar");
+    const volume = document.createElement("span");
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "btn light small"; remove.textContent = "×"; remove.title = "Remover item";
+    remove.setAttribute("aria-label", "Remover item");
+    const row: EditRow = { base, name, quantity, height, length, width, storage, volume };
+    if (!item) {
+      // A suggested name fills its typical measures while they are empty.
+      name.addEventListener("input", () => {
+        const typical = findTypicalItem(name.value);
+        if (!typical || height.value || length.value || width.value) return;
+        height.value = String(typical.height); length.value = String(typical.length); width.value = String(typical.width);
+        storage.value = storageMode(typical);
+        refresh();
+      });
+    }
+    remove.addEventListener("click", () => { rows.splice(rows.indexOf(row), 1); tr.remove(); refresh(); });
+    for (const field of [quantity, height, length, width]) field.addEventListener("input", refresh);
+    storage.addEventListener("change", refresh);
+    const labels = ["Item", "Qtd.", "A (m)", "L (m)", "P (m)", "Guardar", "Volume", ""];
+    [name, quantity, height, length, width, storage, volume, remove].forEach((element, i) => {
+      const td = document.createElement("td");
+      td.dataset.label = labels[i];
+      td.append(element);
+      tr.append(td);
+    });
+    body.append(tr);
+    rows.push(row);
+    return row;
+  };
+  for (const item of items) addRow(item);
+  if (!items.length) addRow(null);
+  const datalist = document.createElement("datalist");
+  datalist.id = "teamTypicalItems";
+  for (const typical of TYPICAL_ITEMS) datalist.append(new Option(typical.name));
+  const actions = document.createElement("div");
+  actions.className = "linkrow";
+  actions.style.marginTop = "10px";
+  const add = document.createElement("button");
+  add.type = "button"; add.className = "btn light"; add.textContent = "+ Adicionar item";
+  add.addEventListener("click", () => { addRow(null).name.focus(); refresh(); });
+  const save = document.createElement("button");
+  save.type = "button"; save.className = "btn"; save.textContent = "Salvar e recalcular o box";
+  const cancel = document.createElement("button");
+  cancel.type = "button"; cancel.className = "btn light"; cancel.textContent = "Cancelar";
+  cancel.addEventListener("click", () => {
+    box.closest(".qgrid")?.classList.remove("editing");
+    box.innerHTML = itemsBlock(title, itemRows(items));
+    wireItemEditing(box, estimateId, items, reopen, title);
+  });
+  // Same rules as the API: a name, a whole quantity and measures between 0 and 20 m on every line.
+  const validate = (): string | null => {
+    if (!rows.length) return "Deixe ao menos um item.";
+    if (rows.some((row) => !row.name.value.trim())) return "Dê um nome a cada item ou remova a linha.";
+    if (rows.some((row) => { const q = number(row.quantity); return !Number.isInteger(q) || q < 0 || q > 1000; })) return "As quantidades devem ser números inteiros.";
+    if (rows.some((row) => [row.height, row.length, row.width].some((field) => { const v = number(field); return !(v > 0 && v <= 20); }))) return "Preencha A, L e P de cada item, em metros (por exemplo 0,8).";
+    if (rows.every((row) => number(row.quantity) === 0)) return "Informe a quantidade de ao menos um item.";
+    return null;
+  };
+  save.addEventListener("click", async () => {
+    const problem = validate();
+    message.hidden = !problem;
+    message.textContent = problem ?? "";
+    if (problem) return;
+    save.disabled = true;
+    save.textContent = "Recalculando...";
+    try {
+      await api("/v1/estimates/" + encodeURIComponent(estimateId) + "/review", {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ items: edited() }),
+      });
+      await refreshEstimates();
+      await reopen();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+      save.disabled = false;
+      save.textContent = "Salvar e recalcular o box";
+      message.hidden = false;
+      message.textContent = error instanceof Error ? error.message : "Não foi possível salvar os itens.";
+    }
+  });
+  actions.append(add, save, cancel);
+  box.append(head, wrap, datalist, totals, message, actions);
+  refresh();
+  rows[0]?.name.focus();
 }
 
 // ---------------------------------------------------------------------------

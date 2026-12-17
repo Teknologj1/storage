@@ -73,5 +73,5 @@ O resultado vai para `eval/relatorio-<data>.md`, com os dados brutos em `eval/re
 
 **Decisões que saem daqui**
 - O provedor e o modelo padrão (`VISION_PROVIDER`, `OPENAI_VISION_MODEL` ou `ANTHROPIC_VISION_MODEL` na Vercel).
-- Se a folga de 32% do piso (`FLOOR_PACKING_FACTOR` = 0,68) e a regra de passar inclinado pela porta (`TILTED_DOOR_ALLOWANCE` = 0,8) estão certas. Desde o cálculo `space-fit-0.2.0`, o que empilha conta pelo volume até a altura do box e o que fica em pé usa o lado com menos piso.
+- Se a folga de 32% do piso (`FLOOR_PACKING_FACTOR` = 0,68) e a regra de passar inclinado pela porta (`TILTED_DOOR_ALLOWANCE` = 0,8) estão certas. Desde o cálculo `space-fit-0.3.0`, a área de piso vem do volume total arrumado até a altura do box, e o que fica em pé usa o lado com menos piso.
 - Se o gatilho da Fase 2b foi atingido: o box erra em mais de ~20% dos casos **por causa das medidas** dos itens, e não por itens faltando. Ver `docs/plano-de-desenvolvimento-boxly.md`.

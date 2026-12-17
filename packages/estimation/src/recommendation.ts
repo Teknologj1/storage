@@ -1,12 +1,13 @@
 import type { DetectedItem, EstimateResult, StorageBox, VisionAnalysis } from "./model.js";
 import { itemNameInText } from "./labels.js";
 
-// space-fit 0.2: the smallest box that holds the items, using the box height.
+// space-fit 0.3: the smallest box that holds the items, using the box height.
+// - The floor comes from the total volume: everything is arranged up to the usable height of the box
+//   (volume / height), never less than the floor of the largest item in its best placement.
 // - Items that may stand on end (sofas, mattresses, beds, tables, bicycles) take the placement with the least floor.
-// - Stackable items (boxes, suitcases, stacked chairs) are piled up to the box height: they count by volume.
 // - An item goes through the door by its two smallest sides, as it is carried.
 // - An item must fit on the box floor in the placement chosen, and below its usable height.
-export const ALGORITHM_VERSION = "space-fit-0.2.0";
+export const ALGORITHM_VERSION = "space-fit-0.3.0";
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 /** Share of a box floor that items really use, leaving room for access and imperfect packing; calibrate with real move data. */
 export const FLOOR_PACKING_FACTOR = 0.68;
@@ -67,30 +68,26 @@ export function passesDoor(item: DetectedItem, box: StorageBox): boolean {
 interface Space { fits: boolean; floorAreaM2: number }
 
 /**
- * Floor the items need with this height: items standing alone use their best placement; stackable ones are piled
- * up to the height (volume / height, never less than the largest of them). With a box, also checks floor and door.
+ * Floor the items need with this height: the total volume arranged up to the height (volume / height), never less
+ * than the floor of the largest item in its best placement. With a box, also checks door, floor sides and height.
  */
 function spaceFor(items: DetectedItem[], heightM: number, box?: StorageBox, standUp: StandUp = anyUpright): Space {
   const floor: [number, number] | undefined = box ? [box.usableLengthM, box.usableWidthM] : undefined;
-  let alone = 0, stackedVolume = 0, stackedMin = 0, fits = true;
+  let volume = 0, largest = 0, fits = true;
   for (const item of items.filter((i) => i.quantity > 0)) {
     if (box && !passesDoor(item, box)) fits = false;
+    volume += itemVolumeM3(item);
     const placement = bestPlacement(item, heightM, floor, standUp(item));
     if (!placement) {
       fits = false;
-      // Without a box (totals only): count it as photographed.
-      if (!box) alone += item.dimensionsM.length * item.dimensionsM.width * item.quantity;
+      // Without a box (totals only): its floor as photographed.
+      if (!box) largest = Math.max(largest, item.dimensionsM.length * item.dimensionsM.width);
       continue;
     }
-    if (item.stackable) {
-      stackedVolume += itemVolumeM3(item);
-      stackedMin = Math.max(stackedMin, footprint(placement));
-    } else {
-      alone += footprint(placement) * item.quantity;
-    }
+    largest = Math.max(largest, footprint(placement));
   }
-  const stacked = stackedVolume > 0 ? Math.max(stackedVolume / heightM, stackedMin) : 0;
-  return { fits, floorAreaM2: (alone + stacked) / FLOOR_PACKING_FACTOR };
+  const needed = volume > 0 ? Math.max(volume / heightM, largest) : 0;
+  return { fits, floorAreaM2: needed / FLOOR_PACKING_FACTOR };
 }
 
 /** Total volume of the items and the floor area they need, for a box of `heightM` usable height. */

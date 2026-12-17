@@ -405,7 +405,7 @@ class SpaceEstimatorElement extends HTMLElement {
     wrap.className = "invwrap";
     const table = document.createElement("table");
     table.className = "inventory";
-    table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Em pé (apoiado na lateral) ou empilhado ocupa menos piso">Guardar</th><th>Volume</th><th aria-label="Remover"></th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Item</th><th>Qtd.</th><th title="Altura">A (m)</th><th title="Largura">L (m)</th><th title="Profundidade">P (m)</th><th title="Em pé: apoiado na lateral, para caber num box menor">Guardar</th><th>Volume</th><th aria-label="Remover"></th></tr></thead>';
     const body = document.createElement("tbody");
     const addRow = (item: any | null): ReviewRow => {
       const added = !item;
@@ -424,7 +424,7 @@ class SpaceEstimatorElement extends HTMLElement {
       const height = makeInput(base.dimensionsM.height, "Altura em metros", "0.01", "0.01");
       const length = makeInput(base.dimensionsM.length, "Largura em metros", "0.01", "0.01");
       const width = makeInput(base.dimensionsM.width, "Profundidade em metros", "0.01", "0.01");
-      // Normal, Em pé (sofás, colchões, mesas apoiados na lateral) or Empilha (caixas): standing or piling up uses less floor.
+      // Normal, Em pé (sofás, colchões, mesas apoiados na lateral) or Empilha (caixas): standing lets a long item fit a smaller floor.
       const storage = document.createElement("select");
       for (const option of STORAGE_MODES) storage.add(new Option(option.label, option.value));
       storage.value = storageMode(base);
@@ -496,7 +496,7 @@ class SpaceEstimatorElement extends HTMLElement {
     });
     const legend = document.createElement("p");
     legend.className = "muted legend";
-    legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P. Guardar em pé (sofá, colchão, mesa apoiados na lateral) ou empilhado (caixas) ocupa menos piso.";
+    legend.textContent = "A = altura · L = largura · P = profundidade, em metros. Volume = quantidade × A × L × P. A área de piso vem do volume: os itens são arrumados até a altura do box. Guardar em pé (sofá, colchão, mesa apoiados na lateral) ajuda o item maior a caber num box menor.";
     result.append(wrap, addButton, legend);
     refreshTotals();
     result.append(totals);

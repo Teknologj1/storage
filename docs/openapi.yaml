@@ -465,6 +465,10 @@ paths:
   /v1/estimates/{id}/review:
     put:
       summary: Confirmar ou corrigir inventário e calcular recomendação
+      description: |
+        A equipe pode corrigir os itens a qualquer momento, inclusive depois do pedido de cotação: o box, a área e os
+        avisos são recalculados com o catálogo da unidade da estimativa (evento `inventory.reviewed` com ator `operator`).
+        A área de piso vem do volume total arrumado até a altura útil do box (`space-fit-0.3.0`).
       parameters:
         - $ref: "#/components/parameters/EstimateId"
       requestBody:
