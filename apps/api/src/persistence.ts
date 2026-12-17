@@ -42,14 +42,17 @@ export interface TenantRecord {
   legalName: string | null; cnpj: string | null; privacyEmail: string | null;
   /** Who gets an e-mail for each new quote request; empty means the operation's owners. */
   notifyEmails: string[];
+  /** Appearance (Operação → Aparência): main color (#rrggbb), short welcome and logo version (null without a logo). */
+  brand: TenantBrand;
 }
+export interface TenantBrand { color: string | null; welcome: string | null; logoVersion: string | null }
 /**
  * A catalog box as the team sees it: with its monthly price and how many are free (null when not filled in;
  * a free count of null means the unit does not track it and only Pausar/Ativar counts).
  */
 export type PricedBox = StorageBox & { monthlyPrice: number | null; freeCount: number | null; totalCount: number | null };
 export type BoxInput = StorageBox & { monthlyPrice?: number | null; freeCount?: number | null; totalCount?: number | null };
-export type TenantUpdate = Omit<TenantRecord, "id">;
+export type TenantUpdate = Omit<TenantRecord, "id" | "brand">;
 export const QUOTE_STATUSES = ["nova", "em_atendimento", "cotacao_enviada", "fechada", "perdida"] as const;
 export type QuoteStatus = typeof QUOTE_STATUSES[number];
 export interface QuoteRecord {
@@ -204,13 +207,33 @@ export class PostgresStore implements AuditRepository {
     } finally { client.release(); }
   }
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
-    const r = await this.pool.query("SELECT id, COALESCE(name, id) AS name, whatsapp, legal_name, cnpj, privacy_email, notify_emails FROM tenants WHERE id=$1", [tenantId]);
+    const r = await this.pool.query(
+      "SELECT id, COALESCE(name, id) AS name, whatsapp, legal_name, cnpj, privacy_email, notify_emails, brand_color, welcome_text, logo_updated_at FROM tenants WHERE id=$1",
+      [tenantId]);
     const row = r.rows[0];
     return row ? {
       id: row.id, name: row.name, whatsapp: row.whatsapp ?? null,
       legalName: row.legal_name ?? null, cnpj: row.cnpj ?? null, privacyEmail: row.privacy_email ?? null,
       notifyEmails: row.notify_emails ?? [],
+      brand: {
+        color: row.brand_color ?? null, welcome: row.welcome_text ?? null,
+        logoVersion: row.logo_updated_at ? String(new Date(row.logo_updated_at).getTime()) : null,
+      },
     } : undefined;
+  }
+  /** Aparência: main color and welcome text (null clears them). */
+  async setBrand(tenantId: string, color: string | null, welcome: string | null): Promise<void> {
+    await this.pool.query("UPDATE tenants SET brand_color=$2, welcome_text=$3 WHERE id=$1", [tenantId, color, welcome]);
+  }
+  /** Stores (or with null removes) the logo. */
+  async setLogo(tenantId: string, logo: { bytes: Buffer; mime: string } | null): Promise<void> {
+    await this.pool.query("UPDATE tenants SET logo=$2, logo_mime=$3, logo_updated_at=$4 WHERE id=$1",
+      [tenantId, logo?.bytes ?? null, logo?.mime ?? null, logo ? new Date() : null]);
+  }
+  async getLogo(tenantId: string): Promise<{ bytes: Buffer; mime: string; updatedAt: Date } | undefined> {
+    const r = await this.pool.query("SELECT logo, logo_mime, logo_updated_at FROM tenants WHERE id=$1 AND logo IS NOT NULL", [tenantId]);
+    const row = r.rows[0];
+    return row ? { bytes: row.logo, mime: row.logo_mime, updatedAt: new Date(row.logo_updated_at) } : undefined;
   }
   /** Operação menu: the name customers see, the WhatsApp for quote requests and the privacy policy data. */
   async updateTenant(tenantId: string, input: TenantUpdate): Promise<void> {

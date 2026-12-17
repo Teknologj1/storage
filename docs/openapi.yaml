@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.9.0
+  version: 0.10.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -536,8 +536,14 @@ paths:
               properties:
                 tenantId: { type: string, description: "Sem ele, abre a operação principal" }
                 unitId: { type: string, description: "Filial; sem ele, a matriz" }
+                embed:
+                  type: boolean
+                  description: |
+                    Página dentro do site de outra empresa (embed.js), onde o navegador bloqueia o cookie. A resposta traz
+                    `sessionToken`, que a página guarda só na memória e envia no cabeçalho `x-customer-session` em todas as
+                    rotas /public/v1. A resposta também traz `tenant.brand` (cor, boas-vindas e endereço do logo).
       responses:
-        "200": { description: Sessão existente mantida }
+        "200": { description: Sessão existente mantida (pelo cookie ou pelo cabeçalho `x-customer-session`) }
         "201": { description: Sessão aberta }
         "404": { description: Operação inexistente }
         "429": { description: Muitas sessões a partir do mesmo endereço }
@@ -757,6 +763,56 @@ paths:
               schema: { $ref: "#/components/schemas/Tenant" }
         "400": { description: "`invalid_name`, `invalid_whatsapp`, `invalid_legal_name`, `invalid_cnpj` ou `invalid_privacy_email`" }
         "403": { description: "`owner_required`" }
+  /v1/tenant/brand:
+    put:
+      summary: Aparência da página do cliente (só donos)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                color: { type: [string, "null"], pattern: "^#[0-9a-fA-F]{6}$", description: "Cor principal; vazio ou null volta à cor padrão" }
+                welcome: { type: [string, "null"], maxLength: 160, description: Frase de boas-vindas }
+      responses:
+        "200": { description: Operação com `brand` atualizado, content: { application/json: { schema: { $ref: "#/components/schemas/Tenant" } } } }
+        "400": { description: "`invalid_color` ou `invalid_welcome`" }
+        "403": { description: "`owner_required`" }
+  /v1/tenant/logo:
+    put:
+      summary: Enviar o logo (PNG, JPG ou WebP, até 500 KB; o painel reduz a imagem antes de enviar). Só donos.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, properties: { file: { type: string, format: binary } } }
+      responses:
+        "200": { description: Operação com `brand.logoUrl` novo }
+        "413": { description: "`logo_too_large`" }
+        "415": { description: "`unsupported_or_invalid_image`" }
+    delete:
+      summary: Remover o logo (só donos)
+      responses:
+        "200": { description: Operação com `brand.logoUrl` null }
+  /public/v1/tenants/{tenantId}/brand:
+    get:
+      summary: Nome, cor e logo da empresa para o botão do embed.js (aceita qualquer origem)
+      security: []
+      parameters:
+        - { name: tenantId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{ name, color, welcome, logoUrl }`" }
+        "404": { description: Empresa inexistente }
+  /public/v1/tenants/{tenantId}/logo:
+    get:
+      summary: Logo da empresa (público; com `?v=` fica em cache por um ano, e cada logo novo muda o endereço)
+      security: []
+      parameters:
+        - { name: tenantId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Imagem, content: { image/*: { schema: { type: string, format: binary } } } }
+        "404": { description: Sem logo }
   /public/v1/privacy:
     get:
       summary: Dados públicos da empresa para a página /privacidade/
@@ -1029,4 +1085,10 @@ components:
         legalName: { type: [string, "null"] }
         cnpj: { type: [string, "null"] }
         privacyEmail: { type: [string, "null"] }
+        brand:
+          type: object
+          properties:
+            color: { type: [string, "null"] }
+            welcome: { type: [string, "null"] }
+            logoUrl: { type: [string, "null"] }
         role: { type: string, enum: [owner, operator] }

@@ -17,7 +17,7 @@ import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappL
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.9.0";
+export const API_VERSION = "0.10.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -61,8 +61,10 @@ function isOriginAllowed(request: FastifyRequest): boolean {
   if (!origin || allowedOrigins.has(origin)) return true;
   try { return requestHosts(request).includes(new URL(origin).host.toLowerCase()); } catch { return false; }
 }
+/** Read by embed.js on the companies' own sites: public data, no cookies, any origin. */
+const isOpenToAnySite = (request: FastifyRequest) => request.method === "GET" && /^\/api\/public\/v1\/tenants\/[^/]+\/(brand|logo)(\?|$)/.test(request.url);
 app.addHook("onRequest", async (request, reply) => {
-  if (!isOriginAllowed(request)) {
+  if (!isOpenToAnySite(request) && !isOriginAllowed(request)) {
     return reply.code(403).send({ error: "origin_not_allowed", message: "Origem não autorizada. Inclua-a em ALLOWED_ORIGINS." });
   }
 });
@@ -356,8 +358,18 @@ const owner = async (request: FastifyRequest, reply: FastifyReply): Promise<Oper
   return principal;
 };
 
+/**
+ * Inside another company's site (iframe), browsers block our cookie: the page keeps the session token in memory and
+ * sends it in this header instead.
+ */
+const CUSTOMER_HEADER = "x-customer-session";
+function customerToken(request: FastifyRequest): string | undefined {
+  const header = request.headers[CUSTOMER_HEADER];
+  if (typeof header === "string" && /^[A-Za-z0-9_-]{20,100}$/.test(header)) return header;
+  return parseCookies(request.headers.cookie)[COOKIE.customer];
+}
 export const customer: Resolver = async (request) => {
-  const token = parseCookies(request.headers.cookie)[COOKIE.customer];
+  const token = customerToken(request);
   if (!token) throw new HttpError(401, "customer_session_required", "Sessão de atendimento não encontrada. Recarregue a página para começar de novo.");
   const { store } = await getServices();
   const session = await store.getCustomerSession(sha256(token));
@@ -732,7 +744,14 @@ app.post<{ Params: { email: string } }>("/api/v1/team/:email/reset-password", as
 });
 
 /** What the public page may know about an operation: not who gets the quote notices. */
-const publicTenant = ({ notifyEmails: _notice, ...tenant }: TenantRecord) => tenant;
+/** Appearance as pages read it: the logo comes from a public, cacheable address that changes with each new logo. */
+const brandView = (tenant: Pick<TenantRecord, "id" | "brand">) => ({
+  color: tenant.brand.color, welcome: tenant.brand.welcome,
+  logoUrl: tenant.brand.logoVersion ? `/api/public/v1/tenants/${encodeURIComponent(tenant.id)}/logo?v=${tenant.brand.logoVersion}` : null,
+});
+const publicTenant = ({ notifyEmails: _notice, ...tenant }: TenantRecord) => ({ ...tenant, brand: brandView(tenant) });
+/** Operação: the tenant with its appearance and the role of who reads it. */
+const tenantBody = (tenant: TenantRecord, role: string) => ({ ...tenant, brand: brandView(tenant), role });
 
 // ---------------------------------------------------------------------------
 /** What the customer page shows about a unit (a filial may have its own WhatsApp). */
@@ -740,7 +759,9 @@ const publicUnit = (unit: UnitRecord) => ({ id: unit.id, name: unit.name, kind: 
 
 // Customer session for the public estimate page: /estimar/ (main operation), /estimar/?empresa=<tenant>
 // and, for a filial, &unidade=<unit>. Estimates of the session belong to that unit (its catalog and its team).
-app.post<{ Body: { tenantId?: unknown; unitId?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
+app.post<{ Body: { tenantId?: unknown; unitId?: unknown; embed?: unknown } }>("/api/public/v1/sessions", async (request, reply) => {
+  // Embedded page: the token also comes in the body, to be sent back in the x-customer-session header.
+  const embed = request.body?.embed === true;
   const requested = request.body?.tenantId;
   const tenantId = isBlank(requested) ? DEMO_TENANT : tenantFrom(requested);
   const unitId = isBlank(request.body?.unitId) ? MAIN_UNIT : unitFrom(request.body?.unitId);
@@ -749,17 +770,19 @@ app.post<{ Body: { tenantId?: unknown; unitId?: unknown } }>("/api/public/v1/ses
   const [tenant, unit, billing] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, unitId), store.getBilling(tenantId)]);
   if (!tenant || !unit) return reply.code(404).send({ error: "tenant_not_found", message: "Link de atendimento inválido ou desativado." });
   if (billing?.blocked) return reply.code(403).send({ error: "tenant_suspended", message: SUSPENDED_MESSAGE, tenant: publicTenant(tenant) });
-  const current = parseCookies(request.headers.cookie)[COOKIE.customer];
+  const current = customerToken(request);
   if (current) {
     const session = await store.getCustomerSession(sha256(current));
-    if (session?.tenantId === tenantId && session.unitId === unitId) return { tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: session.expiresAt };
+    if (session?.tenantId === tenantId && session.unitId === unitId) {
+      return { tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: session.expiresAt, ...(embed ? { sessionToken: current } : {}) };
+    }
   }
   await limit(store, "session-ip:" + clientIp(request), 30, 3600, "Muitos atendimentos iniciados a partir desta rede. Aguarde alguns minutos e tente novamente.");
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_HOURS * 3600 * 1000);
   await store.createCustomerSession({ id: randomUUID(), tenantId, unitId, tokenHash: sha256(token), expiresAt });
   reply.header("set-cookie", serializeCookie(COOKIE.customer, token, { maxAge: CUSTOMER_SESSION_HOURS * 3600, secure: secureCookies(request) }));
-  return reply.code(201).send({ tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: expiresAt.toISOString() });
+  return reply.code(201).send({ tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: expiresAt.toISOString(), ...(embed ? { sessionToken: token } : {}) });
 });
 
 // ---------------------------------------------------------------------------
@@ -1149,7 +1172,7 @@ app.get("/api/v1/tenant", async (request, reply) => {
   const { store } = await getServices();
   const tenant = await store.getTenant(principal.tenantId);
   if (!tenant) throw new HttpError(404, "tenant_not_found", "Operação não encontrada.");
-  return { ...tenant, role: principal.role };
+  return tenantBody(tenant, principal.role);
 });
 /** Up to 5 e-mails, separated by commas, semicolons, spaces or lines; undefined when one is invalid. */
 function noticeEmailsOf(raw: unknown): string[] | undefined {
@@ -1179,7 +1202,68 @@ app.put<{ Body: { name?: unknown; whatsapp?: unknown; legalName?: unknown; cnpj?
   const notifyEmails = request.body?.notifyEmails === undefined ? stored.notifyEmails : noticeEmailsOf(request.body.notifyEmails ?? "");
   if (!notifyEmails) return reply.code(400).send({ error: "invalid_notify_emails", message: "Confira os e-mails de aviso (até 5, separados por vírgula) ou deixe em branco." });
   await store.updateTenant(principal.tenantId, { name, whatsapp, legalName: legalName.value, cnpj: cnpj.value, privacyEmail: privacyEmail.value, notifyEmails });
-  return { ...(await store.getTenant(principal.tenantId))!, role: principal.role };
+  return tenantBody((await store.getTenant(principal.tenantId))!, principal.role);
+});
+
+// ---------------------------------------------------------------------------
+// Aparência (owners): main color, a short welcome and the logo shown on the customer page and in the panel.
+const BRAND_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const LOGO_MAX_BYTES = 500 * 1024;
+const ownerOnly = async (request: FastifyRequest, reply: FastifyReply) => {
+  const principal = await operator(request, reply);
+  if (principal.role !== "owner") throw new HttpError(403, "owner_required", "Somente donos da operação podem alterar a aparência.");
+  return principal;
+};
+app.put<{ Body: { color?: unknown; welcome?: unknown } }>("/api/v1/tenant/brand", async (request, reply) => {
+  const principal = await ownerOnly(request, reply);
+  const rawColor = request.body?.color;
+  const color = rawColor === null || rawColor === undefined || rawColor === "" ? null : typeof rawColor === "string" && BRAND_COLOR_RE.test(rawColor.trim()) ? rawColor.trim().toLowerCase() : undefined;
+  if (color === undefined) return reply.code(400).send({ error: "invalid_color", message: "Escolha uma cor válida (por exemplo #185c46) ou deixe a cor padrão." });
+  const rawWelcome = request.body?.welcome;
+  const welcome = rawWelcome === null || rawWelcome === undefined ? "" : typeof rawWelcome === "string" ? rawWelcome.replace(/[\u0000-\u001f\u007f]/g, " ").trim().replace(/\s+/g, " ") : undefined;
+  if (welcome === undefined || welcome.length > 160) return reply.code(400).send({ error: "invalid_welcome", message: "A frase de boas-vindas pode ter até 160 caracteres." });
+  const { store } = await getServices();
+  await store.setBrand(principal.tenantId, color, welcome || null);
+  return tenantBody((await store.getTenant(principal.tenantId))!, principal.role);
+});
+app.put("/api/v1/tenant/logo", async (request, reply) => {
+  const principal = await ownerOnly(request, reply);
+  if (!request.isMultipart()) return reply.code(415).send({ error: "multipart_required", message: "Envie o logo como multipart/form-data." });
+  const part = await request.file();
+  if (!part) return reply.code(400).send({ error: "image_required", message: "Escolha a imagem do logo." });
+  const bytes = await part.toBuffer();
+  if (!LocalImageStorage.isValidImage(part.mimetype, bytes)) return reply.code(415).send({ error: "unsupported_or_invalid_image", message: "Formato não aceito. Envie o logo em PNG, JPG ou WebP." });
+  if (bytes.length > LOGO_MAX_BYTES) return reply.code(413).send({ error: "logo_too_large", message: "O logo deve ter até 500 KB." });
+  const { store } = await getServices();
+  await store.setLogo(principal.tenantId, { bytes, mime: part.mimetype });
+  return tenantBody((await store.getTenant(principal.tenantId))!, principal.role);
+});
+app.delete("/api/v1/tenant/logo", async (request, reply) => {
+  const principal = await ownerOnly(request, reply);
+  const { store } = await getServices();
+  await store.setLogo(principal.tenantId, null);
+  return tenantBody((await store.getTenant(principal.tenantId))!, principal.role);
+});
+// Public: name and color for the button embed.js draws on the company's site.
+app.get<{ Params: { id: string } }>("/api/public/v1/tenants/:id/brand", async (request, reply) => {
+  const tenantId = tenantFrom(request.params.id);
+  const { store } = await getServices();
+  const tenant = tenantId ? await store.getTenant(tenantId) : undefined;
+  reply.header("access-control-allow-origin", "*");
+  reply.header("cache-control", "public, max-age=300");
+  if (!tenant) return reply.code(404).send({ error: "tenant_not_found", message: "Empresa não encontrada." });
+  return { name: tenant.name, ...brandView(tenant) };
+});
+// Public: the customer page, the panel and the companies' sites show it; a new logo gets a new address (?v=).
+app.get<{ Params: { id: string }; Querystring: { v?: string } }>("/api/public/v1/tenants/:id/logo", async (request, reply) => {
+  const tenantId = tenantFrom(request.params.id);
+  const { store } = await getServices();
+  const logo = tenantId ? await store.getLogo(tenantId) : undefined;
+  if (!logo) return reply.code(404).send({ error: "logo_not_found", message: "Logo não encontrado." });
+  reply.header("content-type", logo.mime);
+  reply.header("x-content-type-options", "nosniff");
+  reply.header("cache-control", request.query?.v ? "public, max-age=31536000, immutable" : "public, max-age=300");
+  return reply.send(logo.bytes);
 });
 
 // ---------------------------------------------------------------------------

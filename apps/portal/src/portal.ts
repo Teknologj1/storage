@@ -1,5 +1,11 @@
+import { applyBrand, type Brand } from "./brand.js";
 import { STORAGE_MODES, TYPICAL_ITEMS, boxFloorAreaM2, boxVolumeM3, categoryLabel, estimateSpace, findTypicalItem, formatNumber, itemVolumeM3, statusLabel, storageFlags, storageLabel, storageMode, type StorageMode } from "@espaco/estimation";
 const API = "/api";
+// The team panel never runs inside another site: a page around it could disguise clicks (the server also says so in its headers).
+if (window.self !== window.top) {
+  document.documentElement.style.display = "none";
+  throw new Error("O painel da equipe não abre dentro de outro site.");
+}
 const $ = (selector: string) => document.querySelector(selector) as HTMLElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 let boxes: any[] = [];
@@ -62,7 +68,7 @@ function go(view: string): void {
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === view));
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-view") === view));
   $("#moreOpen").classList.toggle("active", MORE_VIEWS.includes(view));
-  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", account: "Minha conta", blocked: "Acesso suspenso" };
+  const names: Record<string, string> = { home: "Visão geral", quotes: "Cotações", estimate: "Estimar para um cliente", boxes: "Catálogo de boxes", history: "Histórico", operation: "Operação", team: "Equipe", units: "Unidades", companies: "Empresas", share: "Link e site", account: "Minha conta", blocked: "Acesso suspenso" };
   $("#crumb").textContent = names[view] ?? "Boxly";
   document.title = (names[view] ? names[view] + " · " : "") + "Boxly";
   if (view === "boxes") renderBoxes();
@@ -70,13 +76,14 @@ function go(view: string): void {
   if (view === "team") void loadTeam();
   if (view === "quotes") void loadQuotes();
   if (view === "operation") void loadOperation();
+  if (view === "share") renderShare();
   if (view === "units") { renderUnits(); void loadUnits().then(renderUnits); }
   if (view === "companies") void loadCompanies();
   if (view === "account") ($("#passwordMsg") as HTMLElement).hidden = true;
 }
 document.querySelectorAll<HTMLElement>("[data-view]").forEach((el) => el.addEventListener("click", () => { closeMore(); go(el.dataset.view!); }));
 // Phone: the four main screens in the bar, the rest under Mais.
-const MORE_VIEWS = ["history", "units", "team", "operation", "companies", "account"];
+const MORE_VIEWS = ["history", "share", "units", "team", "operation", "companies", "account"];
 function closeMore(): void { $("#moreSheet").hidden = true; $("#moreOpen").setAttribute("aria-expanded", "false"); }
 $("#moreOpen").addEventListener("click", () => {
   const open = $("#moreSheet").hidden;
@@ -787,6 +794,7 @@ function phone(digits: string): string {
 let quotes: any[] = [];
 let tenantInfo: {
   name: string; whatsapp: string | null; legalName: string | null; cnpj: string | null; privacyEmail: string | null; notifyEmails?: string[];
+  brand?: Brand;
 } | undefined;
 
 function showNewQuotes(count: number): void {
@@ -1099,6 +1107,7 @@ async function loadTenantInfo(): Promise<void> {
   try {
     tenantInfo = await api("/v1/tenant");
     showWhatsappNote();
+    showSideLogo();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) showLogin(error.message);
   }
@@ -1143,10 +1152,13 @@ function clearOperationEdits(): void {
 }
 async function loadOperation(): Promise<void> {
   formMessage("#operationMsg", "");
+  formMessage("#brandMsg", "");
   clearOperationEdits();
   fillOperation();
+  fillBrand();
   await loadTenantInfo();
   fillOperation();
+  fillBrand();
 }
 $("#operationForm").addEventListener("input", (event) => {
   (event.target as HTMLInputElement).dataset.edited = "1";
@@ -1179,6 +1191,165 @@ $("#operationForm").addEventListener("submit", async (event) => {
 });
 
 // ---------------------------------------------------------------------------
+// Aparência (owners): logo, main color and welcome line of the customer page; the logo also tops the panel menu.
+const DEFAULT_COLOR = "#185c46";
+function showSideLogo(): void {
+  const url = tenantInfo?.brand?.logoUrl;
+  $("#sideLogo").hidden = !url;
+  $("#sideBrand").hidden = Boolean(url);
+  if (url) ($("#sideLogoImg") as HTMLImageElement).src = url;
+  ($("#sideLogoImg") as HTMLImageElement).alt = tenantInfo?.name ?? "";
+}
+function showLogoPreview(): void {
+  const url = tenantInfo?.brand?.logoUrl;
+  const box = $("#logoPreview");
+  box.replaceChildren();
+  if (url) { const img = document.createElement("img"); img.src = url; img.alt = "Logo atual"; box.append(img); }
+  else { const none = document.createElement("span"); none.className = "muted"; none.textContent = "Sem logo"; box.append(none); }
+  $("#logoRemove").hidden = !url;
+  updateBrandPreview();
+}
+function fillBrand(): void {
+  const brand = tenantInfo?.brand;
+  ($("#brandColor") as HTMLInputElement).value = brand?.color ?? DEFAULT_COLOR;
+  ($("#brandColorText") as HTMLInputElement).value = brand?.color ?? "";
+  ($("#brandWelcome") as HTMLInputElement).value = brand?.welcome ?? "";
+  $("#brandView").setAttribute("href", ($("#customerLink") as HTMLInputElement).value || "/estimar/");
+  showLogoPreview();
+}
+function chosenColor(): string | null {
+  const text = ($("#brandColorText") as HTMLInputElement).value.trim().toLowerCase();
+  return text ? (text.startsWith("#") ? text : "#" + text) : null;
+}
+function updateBrandPreview(): void {
+  const color = chosenColor();
+  applyBrand($("#brandPreview"), color && /^#[0-9a-f]{6}$/.test(color) ? color : DEFAULT_COLOR);
+  const name = tenantInfo?.name ?? current?.tenant.name ?? "Sua empresa";
+  $("#pvName").textContent = name;
+  const mark = $("#pvLogo");
+  mark.replaceChildren();
+  mark.classList.toggle("hasimg", Boolean(tenantInfo?.brand?.logoUrl));
+  const url = tenantInfo?.brand?.logoUrl;
+  if (url) { const img = document.createElement("img"); img.src = url; img.alt = ""; mark.append(img); }
+  else mark.textContent = name.charAt(0).toUpperCase();
+}
+$("#brandColor").addEventListener("input", () => {
+  ($("#brandColorText") as HTMLInputElement).value = ($("#brandColor") as HTMLInputElement).value;
+  updateBrandPreview();
+});
+$("#brandColorText").addEventListener("input", () => {
+  const color = chosenColor();
+  if (color && /^#[0-9a-f]{6}$/.test(color)) ($("#brandColor") as HTMLInputElement).value = color;
+  updateBrandPreview();
+});
+$("#brandColorReset").addEventListener("click", () => {
+  ($("#brandColorText") as HTMLInputElement).value = "";
+  ($("#brandColor") as HTMLInputElement).value = DEFAULT_COLOR;
+  updateBrandPreview();
+});
+$("#brandForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = (event.currentTarget as HTMLFormElement).querySelector("button[type=submit]") as HTMLButtonElement;
+  const color = chosenColor();
+  if (color && !/^#[0-9a-f]{6}$/.test(color)) { formMessage("#brandMsg", "Use uma cor no formato #185c46, ou escolha no quadrado colorido."); return; }
+  button.disabled = true;
+  try {
+    tenantInfo = await api("/v1/tenant/brand", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ color, welcome: ($("#brandWelcome") as HTMLInputElement).value }),
+    });
+    fillBrand();
+    formMessage("#brandMsg", "Aparência salva. A página do cliente e o código do site já usam a nova aparência.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#brandMsg", error instanceof Error ? error.message : "Não foi possível salvar.");
+  } finally { button.disabled = false; }
+});
+/** Any picture works: the browser scales it down to at most 480 px and sends a PNG (keeps transparency). */
+async function shrinkLogo(file: File): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Não foi possível ler a imagem.")), "image/png"));
+}
+$("#logoFile").addEventListener("change", async (event) => {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  formMessage("#brandMsg", "Enviando o logo...", true);
+  try {
+    const form = new FormData();
+    form.append("logo", await shrinkLogo(file), "logo.png");
+    tenantInfo = await api("/v1/tenant/logo", { method: "PUT", body: form });
+    showLogoPreview();
+    showSideLogo();
+    formMessage("#brandMsg", "Logo salvo.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#brandMsg", error instanceof Error ? error.message : "Não foi possível enviar o logo. Tente uma imagem PNG ou JPG.");
+  }
+});
+$("#logoRemove").addEventListener("click", async () => {
+  if (!confirm("Remover o logo? A página do cliente passa a mostrar a inicial do nome.")) return;
+  try {
+    tenantInfo = await api("/v1/tenant/logo", { method: "DELETE" });
+    showLogoPreview();
+    showSideLogo();
+    formMessage("#brandMsg", "Logo removido.", true);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    formMessage("#brandMsg", error instanceof Error ? error.message : "Não foi possível remover.");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Link e site: the customer link, a QR code and one line of code for the company's site (embed.js), per unit.
+function sharePath(): string {
+  const unit = units.find((u) => u.id === workUnit());
+  return unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
+}
+function embedCode(mode: "botao" | "pagina"): string {
+  const params = new URL(sharePath(), location.origin).searchParams;
+  const attrs = ['src="' + location.origin + '/embed.js"', 'data-empresa="' + esc(params.get("empresa") ?? tenantId) + '"'];
+  if (params.get("unidade")) attrs.push('data-unidade="' + esc(params.get("unidade")!) + '"');
+  if (mode === "pagina") attrs.push('data-modo="pagina"');
+  return "<script " + attrs.join(" ") + " async></script>";
+}
+function renderShare(): void {
+  const link = location.origin + sharePath();
+  ($("#shareLink") as HTMLInputElement).value = link;
+  $("#shareOpen").setAttribute("href", link);
+  ($("#shareButtonCode") as HTMLTextAreaElement).value = embedCode("botao");
+  ($("#shareInlineCode") as HTMLTextAreaElement).value = embedCode("pagina");
+  $("#shareOrigin").textContent = location.origin;
+  const unit = units.find((u) => u.id === workUnit());
+  $("#shareUnitNote").textContent = unit ? "Link, QR Code e código da unidade " + unit.name + ". Troque a unidade no topo da tela para ver os de outra." : "";
+  void import("qrcode").then((QR) => QR.toCanvas($("#shareQr") as HTMLCanvasElement, link, { width: 200, margin: 1, color: { dark: "#18221f", light: "#ffffff" } }))
+    .catch(() => formMessage("#shareMsg", "Não foi possível gerar o QR Code agora. O link continua valendo."));
+}
+$("#shareQrDownload").addEventListener("click", async () => {
+  const QR = await import("qrcode");
+  const url = await QR.toDataURL(($("#shareLink") as HTMLInputElement).value, { width: 1200, margin: 2 });
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "qrcode-estimativa.png";
+  a.click();
+});
+document.querySelectorAll<HTMLButtonElement>("#share [data-copy]").forEach((button) => button.addEventListener("click", async () => {
+  const field = $(button.dataset.copy!) as HTMLInputElement | HTMLTextAreaElement;
+  try { await navigator.clipboard.writeText(field.value); }
+  catch { field.select(); document.execCommand("copy"); }
+  const label = button.textContent;
+  button.textContent = "Copiado";
+  setTimeout(() => { button.textContent = label; }, 2000);
+}));
+
+// ---------------------------------------------------------------------------
 // Units: picker at the top, links and catalog by unit, Unidades screen (owners).
 const pickKey = () => "boxly-unit:" + tenantId;
 async function loadUnits(): Promise<void> {
@@ -1204,6 +1375,7 @@ async function loadUnits(): Promise<void> {
 }
 /** Customer link, estimator and notes follow the unit being worked on. */
 function updateUnitContext(): void {
+  if (document.getElementById("share")?.classList.contains("active")) renderShare();
   const unit = units.find((u) => u.id === workUnit());
   const path = unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
   const link = location.origin + path;

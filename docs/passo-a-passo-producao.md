@@ -85,7 +85,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.9.0"`, depois do merge do total de boxes e da cobrança.
+- `"version":"0.10.0"`, depois do merge da aparência e do código para o site.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -113,13 +113,18 @@ O Boxly manda dois e-mails: o **aviso de cotação nova** para a equipe e o **li
 
 Entre com o seu e-mail e a sua senha.
 
-O menu tem dois grupos: **Atendimento** (Visão geral, Cotações, Estimar para um cliente, Histórico) e **Configuração** (Catálogo de boxes, Unidades, Equipe, Operação). **Empresas** aparece só para a administração da Boxly. **Minha conta** e **Abrir página do cliente** ficam no rodapé do menu. No celular, a barra de baixo tem Início, Cotações, Estimar e Boxes; o resto fica em **Mais**.
+O menu tem dois grupos: **Atendimento** (Visão geral, Cotações, Estimar para um cliente, Histórico) e **Configuração** (Catálogo de boxes, Link e site, Unidades, Equipe, Operação). **Empresas** aparece só para a administração da Boxly. **Minha conta** e **Abrir página do cliente** ficam no rodapé do menu. No celular, a barra de baixo tem Início, Cotações, Estimar e Boxes; o resto fica em **Mais**.
 
 ### 3.1 Operação
 
 1. Preencha o **nome** que o cliente vê (por exemplo "Guarda Bem Self Storage") e o **WhatsApp** que recebe as cotações.
 2. Os **dados da empresa** (razão social, CNPJ e e-mail de privacidade) podem ficar em branco até a validação do produto. A política de privacidade usa o que estiver preenchido; enquanto estiver vazio, ela mostra o nome e o WhatsApp.
 3. Em **Avisos de cotação**, informe até 5 e-mails que recebem o aviso de cada pedido (por exemplo `vendas@seudominio.com.br`). Em branco, o aviso vai para os donos da operação. O e-mail traz o código, o cliente, o box indicado e o botão **Abrir no painel**.
+4. Em **Aparência**:
+   - **Enviar logo**: PNG, JPG ou WebP, de preferência com fundo transparente. O painel reduz a imagem sozinho.
+   - **Cor principal**: escolha no quadrado colorido ou digite o código (por exemplo `#185c46`). Se a cor for clara, o texto dos botões fica escuro sozinho.
+   - **Frase de boas-vindas** (opcional, até 160 caracteres).
+   - Toque em **Salvar aparência** e depois em **Ver como o cliente vê**. A página do cliente passa a mostrar o logo, a cor e a frase; a Boxly fica só num rodapé discreto. O logo também aparece no topo do menu do painel.
 
 ### 3.2 Catálogo de boxes
 
@@ -158,9 +163,18 @@ Em **Equipe**, informe o e-mail, o papel (**Operador** ou **Dono**) e, com filia
 
 Quem esquecer a senha clica em **Esqueci minha senha**, na tela de entrada, e recebe um link por e-mail (precisa do passo 2.5). O link vale por 1 hora e funciona uma vez só.
 
-### 3.5 Link para os clientes
+### 3.5 Link e site
 
-Na **Visão geral**, copie o **Link de atendimento para clientes** (`https://<seu-domínio>/estimar/`). Esse link vai no WhatsApp, no Instagram e no site.
+No menu, abra **Link e site**. Com filiais, escolha a unidade no topo da tela.
+
+1. **Link**: copie e use no WhatsApp, na bio do Instagram ou num botão do site.
+2. **QR Code**: toque em **Baixar QR Code** e imprima para o balcão, panfletos ou a fachada.
+3. **No site da empresa**: copie **um** dos códigos e cole no site.
+   - **Botão flutuante** (recomendado): um botão "Estimar meu espaço" no canto de todas as páginas. A estimativa abre por cima do site, com o logo e a cor da empresa.
+   - **Dentro de uma página**: o estimador aparece onde o código foi colado (por exemplo numa página "Qual box eu preciso?").
+   - Onde colar: no WordPress, bloco **HTML personalizado** (ou um plugin de código no rodapé para o botão em todas as páginas); no Wix, **Configurações → Código personalizado** (botão) ou **Incorporar código → HTML incorporado** (dentro da página). Outros construtores têm um bloco **HTML** ou **Incorporar**.
+   - O site **não precisa liberar nada**. Só se a equipe de TI usar regras de segurança de conteúdo (CSP), ela libera o endereço da Boxly para scripts e frames.
+   - Dentro do site da empresa, o atendimento funciona mesmo no iPhone (Safari), que bloqueia cookies de outros sites: a página guarda a sessão de outro jeito.
 
 ---
 

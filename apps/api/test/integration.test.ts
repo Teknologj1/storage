@@ -873,3 +873,67 @@ test("billing: the day after the due date unpaid the company is blocked; a recor
   // No due date: not billed, never blocked.
   assert.deepEqual((await patch({ paidUntil: null })).json().billing.daysLeft, null);
 });
+
+test("appearance: owners set color, welcome and logo; customer page and companies' sites read them", { skip }, async () => {
+  const owner = cookiesOf(await login(OTHER, "nova-senha-123", "10.0.20.1"));
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", payload: { color: "#ff0000" } })).statusCode, 401);
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", headers: { cookie: owner }, payload: { color: "vermelho" } })).json().error, "invalid_color");
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", headers: { cookie: owner }, payload: { color: "#FFCC00", welcome: "x".repeat(161) } })).json().error, "invalid_welcome");
+  const saved = await app.inject({ method: "PUT", url: "/api/v1/tenant/brand", headers: { cookie: owner }, payload: { color: "#FFCC00", welcome: "  Olá!\nSomos a  Outra.  " } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(saved.json().brand, { color: "#ffcc00", welcome: "Olá! Somos a Outra.", logoUrl: null });
+
+  // Logo: images only, served publicly with a new address for each version.
+  const { headers, payload } = multipart(Buffer.from("not an image"));
+  assert.equal((await app.inject({ method: "PUT", url: "/api/v1/tenant/logo", headers: { ...headers, cookie: owner }, payload })).statusCode, 415);
+  const png = multipart(PNG_A);
+  const uploaded = await app.inject({ method: "PUT", url: "/api/v1/tenant/logo", headers: { ...png.headers, cookie: owner }, payload: png.payload });
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const logoUrl: string = uploaded.json().brand.logoUrl;
+  assert.match(logoUrl, /^\/api\/public\/v1\/tenants\/outra\/logo\?v=\d+$/);
+  const logo = await app.inject({ method: "GET", url: logoUrl, headers: { origin: "https://site-da-empresa.com.br" } });
+  assert.equal(logo.statusCode, 200);
+  assert.equal(logo.headers["content-type"], "image/png");
+  assert.match(String(logo.headers["cache-control"]), /immutable/);
+  assert.deepEqual(logo.rawPayload, PNG_A);
+
+  // The customer page gets the appearance with the session; the button on the company's site reads it from any origin.
+  const session = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "outra" } });
+  assert.deepEqual(session.json().tenant.brand, { color: "#ffcc00", welcome: "Olá! Somos a Outra.", logoUrl });
+  assert.equal(session.json().tenant.notifyEmails, undefined);
+  const brand = await app.inject({ method: "GET", url: "/api/public/v1/tenants/outra/brand", headers: { origin: "https://site-da-empresa.com.br" } });
+  assert.equal(brand.statusCode, 200, brand.body);
+  assert.equal(brand.headers["access-control-allow-origin"], "*");
+  assert.equal(brand.json().color, "#ffcc00");
+  // Other routes still refuse foreign origins.
+  assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { origin: "https://site-da-empresa.com.br" }, payload: { tenantId: "outra" } })).statusCode, 403);
+
+  const removed = await app.inject({ method: "DELETE", url: "/api/v1/tenant/logo", headers: { cookie: owner } });
+  assert.equal(removed.json().brand.logoUrl, null);
+  assert.equal((await app.inject({ method: "GET", url: logoUrl })).statusCode, 404);
+});
+
+test("inside another company's site the customer session goes in a header, not in the blocked cookie", { skip }, async () => {
+  const opened = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "demo-tenant", embed: true } });
+  assert.equal(opened.statusCode, 201, opened.body);
+  const token: string = opened.json().sessionToken;
+  assert.match(token, /^[A-Za-z0-9_-]{40,}$/);
+  // A normal page never sees the token: it stays in the HttpOnly cookie.
+  assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: "demo-tenant" } })).json().sessionToken, undefined);
+  // Opening again with the header keeps the same session.
+  const again = await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { "x-customer-session": token }, payload: { tenantId: "demo-tenant", embed: true } });
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.json().sessionToken, token);
+  // The whole flow works with the header alone, no cookie.
+  const photos = [];
+  for (const bytes of [PNG_A, PNG_B]) {
+    const { headers, payload } = multipart(bytes);
+    const upload = await app.inject({ method: "POST", url: "/api/public/v1/uploads", headers: { ...headers, "x-customer-session": token }, payload });
+    assert.equal(upload.statusCode, 201, upload.body);
+    photos.push({ assetId: upload.json().assetId, sha256: upload.json().sha256 });
+  }
+  const created = await app.inject({ method: "POST", url: "/api/public/v1/estimates", headers: { "x-customer-session": token }, payload: { consentAccepted: true, photos } });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${created.json().estimateId}`, headers: { "x-customer-session": token } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${created.json().estimateId}`, headers: { "x-customer-session": "x".repeat(43) } })).statusCode, 401);
+});

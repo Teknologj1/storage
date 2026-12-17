@@ -128,6 +128,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'paid_until' AND NOT attisdropped) THEN
     ALTER TABLE tenants ADD COLUMN plan text, ADD COLUMN plan_price numeric(10,2), ADD COLUMN payment_url text, ADD COLUMN paid_until date;
   END IF;
+  -- Appearance of the customer page and the panel: main color, a short welcome and a small logo (kept in the database).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'brand_color' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN brand_color text, ADD COLUMN welcome_text text, ADD COLUMN logo bytea, ADD COLUMN logo_mime text, ADD COLUMN logo_updated_at timestamptz;
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
   FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets', 'tenant_units'] LOOP
