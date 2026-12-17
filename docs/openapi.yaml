@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.10.0
+  version: 0.11.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -178,7 +178,7 @@ paths:
                   account: { type: string, enum: [created, existing] }
                   temporaryPassword: { type: string, description: Só quando a conta foi criada agora }
         "400": { description: "E-mail (`invalid_email`), papel (`invalid_role`) ou unidade (`invalid_unit`) inválidos" }
-        "403": { description: Não é dono }
+        "403": { description: "Não é dono, ou `plan_limit_members` (o plano não permite mais pessoas)" }
         "409": { description: "Já faz parte da equipe (`member_exists`)" }
         "503": { description: "Sem `SUPABASE_SECRET_KEY` no servidor (`auth_admin_not_configured`)" }
   /v1/team/{email}:
@@ -267,7 +267,7 @@ paths:
       responses:
         "201": { description: Filial criada, content: { application/json: { schema: { $ref: "#/components/schemas/Unit" } } } }
         "400": { description: "`invalid_unit_name` ou `invalid_whatsapp`" }
-        "403": { description: Não é dono }
+        "403": { description: "Não é dono, ou `plan_limit_units` (o plano não permite mais unidades)" }
   /v1/units/{unitId}:
     parameters:
       - $ref: "#/components/parameters/UnitId"
@@ -310,7 +310,7 @@ paths:
                         units: { type: integer }
                         estimates30d: { type: integer }
                         quotes30d: { type: integer }
-                        estimatesMonth: { type: integer, description: Estimativas desde o dia 1 do mês (franquia do plano) }
+                        plan: { $ref: "#/components/schemas/PlanStatus" }
                         billing: { $ref: "#/components/schemas/Billing" }
                         customerPath: { type: string }
         "403": { description: "`platform_admin_required`" }
@@ -360,10 +360,56 @@ paths:
                 planPrice: { type: [number, "null"] }
                 paymentUrl: { type: [string, "null"] }
                 paidUntil: { type: [string, "null"], format: date }
+                maxUnits: { type: [integer, "null"], minimum: 0, maximum: 100000, description: "Limite desta empresa; null ou vazio = o do plano" }
+                maxMembers: { type: [integer, "null"], minimum: 0, maximum: 100000 }
+                maxEstimates: { type: [integer, "null"], minimum: 0, maximum: 100000 }
       responses:
-        "200": { description: Cobrança salva, content: { application/json: { schema: { type: object, properties: { id: { type: string }, billing: { $ref: "#/components/schemas/Billing" } } } } } }
-        "400": { description: "`invalid_plan`, `invalid_plan_price`, `invalid_payment_url` ou `invalid_due_date`" }
+        "200": { description: Cobrança salva, content: { application/json: { schema: { type: object, properties: { id: { type: string }, billing: { $ref: "#/components/schemas/Billing" }, plan: { $ref: "#/components/schemas/PlanStatus" } } } } } }
+        "400": { description: "`invalid_plan` (plano inexistente, ou fora de venda para quem ainda não o tem), `invalid_plan_price`, `invalid_payment_url`, `invalid_due_date` ou `invalid_limit`" }
         "404": { description: "`tenant_not_found`" }
+  /v1/admin/plans:
+    get:
+      summary: Planos com o número de empresas em cada um (administração)
+      responses:
+        "200": { description: Planos, content: { application/json: { schema: { $ref: "#/components/schemas/PlanList" } } } }
+        "403": { description: "`platform_admin_required`" }
+    post:
+      summary: Criar plano
+      description: O código vem do nome quando `id` não é enviado. Limite ausente ou null = sem limite.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PlanInput" } } }
+      responses:
+        "201": { description: Planos, content: { application/json: { schema: { $ref: "#/components/schemas/PlanList" } } } }
+        "400": { description: "`invalid_plan_name`, `invalid_plan_id`, `invalid_plan_price`, `invalid_limit` ou `invalid_plan`" }
+        "403": { description: "`platform_admin_required`" }
+        "409": { description: "`plan_exists`" }
+  /v1/admin/plans/{id}:
+    patch:
+      summary: Editar plano
+      description: Campos ausentes ficam como estão. Limites novos valem na hora para as empresas do plano; o preço novo só sugere o de empresas novas (cada empresa guarda o seu `planPrice`).
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/PlanInput" } } }
+      responses:
+        "200": { description: Planos, content: { application/json: { schema: { $ref: "#/components/schemas/PlanList" } } } }
+        "400": { description: "`invalid_plan_name`, `invalid_plan_price`, `invalid_limit` ou `invalid_plan`" }
+        "404": { description: "`plan_not_found`" }
+  /v1/plan:
+    get:
+      summary: Plano, limites e uso da própria empresa (Operação → Seu plano)
+      responses:
+        "200":
+          description: Plano e uso
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan: { type: [object, "null"], properties: { id: { type: string }, name: { type: string } } }
+                  limits: { $ref: "#/components/schemas/PlanLimits" }
+                  usage: { $ref: "#/components/schemas/PlanUsage" }
+                  cycle: { $ref: "#/components/schemas/UsageCycle" }
   /v1/admin/tenants/{id}/payments:
     post:
       summary: Registrar um pagamento recebido
@@ -460,7 +506,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/EstimateResult" }
         "400": { description: Solicitação ou referências inválidas }
-        "429": { description: "Limite por hora ou limite diário da operação (`daily_limit_reached`)" }
+        "429": { description: "Limite por hora, limite diário da operação (`daily_limit_reached`) ou franquia do plano atingida num plano que bloqueia (`plan_estimates_reached`)" }
         "502": { description: "Falha no provedor de visão (`analysis_failed`, com `estimateId`); o cliente pode tentar de novo ou enviar a lista à mão pela revisão" }
   /v1/estimates/{id}/review:
     put:
@@ -1029,13 +1075,63 @@ components:
         blocked: { type: boolean, description: "Nas outras empresas da pessoa: mensalidade vencida" }
     Plan:
       type: [string, "null"]
-      enum: [essencial, profissional, rede, cortesia, null]
+      description: "Código de um plano da tabela de planos (de início: essencial, profissional, rede, cortesia)"
+    PlanInput:
+      type: object
+      properties:
+        id: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: Só ao criar }
+        name: { type: string, minLength: 2, maxLength: 40 }
+        price: { type: [number, "null"], description: Mensalidade sugerida }
+        maxUnits: { type: [integer, "null"], minimum: 0, maximum: 100000 }
+        maxMembers: { type: [integer, "null"], minimum: 0, maximum: 100000 }
+        maxEstimates: { type: [integer, "null"], minimum: 0, maximum: 100000, description: Por ciclo de vencimento }
+        blockEstimates: { type: boolean, description: "Bloquear novas estimativas ao atingir a franquia (padrão: só avisar)" }
+        active: { type: boolean, description: "Disponível para novas empresas" }
+    PlanList:
+      type: object
+      properties:
+        plans:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/PlanInput"
+              - type: object
+                properties: { sort: { type: integer }, companies: { type: integer } }
+    PlanLimits:
+      type: object
+      description: Limites em vigor (os da empresa ou, sem eles, os do plano); null = sem limite
+      properties:
+        units: { type: [integer, "null"] }
+        members: { type: [integer, "null"] }
+        estimates: { type: [integer, "null"] }
+        blockEstimates: { type: boolean }
+    PlanUsage:
+      type: object
+      properties:
+        units: { type: integer }
+        members: { type: integer }
+        estimates: { type: integer, description: No ciclo atual }
+    UsageCycle:
+      type: object
+      description: "Do dia do vencimento até a véspera do próximo; sem vencimento, o mês do calendário"
+      properties:
+        start: { type: string, format: date }
+        end: { type: string, format: date }
+    PlanStatus:
+      type: object
+      properties:
+        plan: { oneOf: [{ $ref: "#/components/schemas/PlanInput" }, { type: "null" }] }
+        overrides: { type: object, properties: { maxUnits: { type: [integer, "null"] }, maxMembers: { type: [integer, "null"] }, maxEstimates: { type: [integer, "null"] } } }
+        limits: { $ref: "#/components/schemas/PlanLimits" }
+        usage: { $ref: "#/components/schemas/PlanUsage" }
+        cycle: { $ref: "#/components/schemas/UsageCycle" }
     Billing:
       type: object
       description: "Assinatura. Bloqueada a partir do dia seguinte ao vencimento sem pagamento: o painel responde 402 `subscription_overdue` e o link dos clientes 403 `tenant_suspended`."
       properties:
         plan: { $ref: "#/components/schemas/Plan" }
-        planPrice: { type: [number, "null"] }
+        planName: { type: [string, "null"] }
+        planPrice: { type: [number, "null"], description: "Mensalidade combinada com a empresa (não muda quando o preço do plano muda)" }
         paymentUrl: { type: [string, "null"] }
         paidUntil: { type: [string, "null"], format: date, description: Vencimento (pago até) }
         daysLeft: { type: [integer, "null"], description: "Dias até o vencimento; negativo = vencida" }

@@ -85,7 +85,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.10.0"`, depois do merge da aparência e do código para o site.
+- `"version":"0.11.0"`, depois do merge dos planos.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -186,16 +186,38 @@ Quem está em `PLATFORM_ADMIN_EMAILS` (ou, sem ela, em `OWNER_EMAILS`) vê o men
 2. Clique em **Criar empresa**. O Boxly cria a empresa com a matriz e o catálogo de exemplo, cria o login do dono e mostra uma mensagem com o endereço, o e-mail, a **senha temporária** e o link dos clientes. Copie e envie ao dono: a senha aparece só nessa hora.
 3. O dono entra, cria a própria senha e preenche Operação, Catálogo, Unidades e Equipe da empresa dele. Cada empresa só vê os próprios dados.
 
-A lista mostra os donos, o plano e a situação da cobrança, as estimativas do mês (comparadas com a franquia do plano), as cotações dos últimos 30 dias, a equipe e as unidades de cada empresa.
+A lista mostra os donos, o plano e a situação da cobrança e o **uso no ciclo**: unidades, pessoas na equipe e estimativas, cada um com uma barra (verde; amarela a partir de 80% do limite; vermelha acima dele), as datas do ciclo e as cotações dos últimos 30 dias.
 
-### 3.7 Cobrança das empresas (manual, por enquanto)
+Em **Plano e cobrança**, na linha da empresa, também ficam os **Limites desta empresa**: em branco, vale o limite do plano (aparece como "Do plano: N"); preenchido, só esta empresa ganha outro limite, por exemplo uma unidade a mais sem mudar de plano. Na lista, esse limite aparece com um asterisco.
 
-Planos aprovados: **Essencial** R$ 297 (1 unidade, 3 pessoas, 150 estimativas/mês), **Profissional** R$ 497 (até 3 unidades, 10 pessoas, 400/mês) e **Rede** a partir de R$ 897 (4 ou mais unidades, equipe ilimitada, 1.000/mês). **Cortesia** serve para parceiros e testes.
+### 3.7 Planos e limites
+
+No menu **Planos** (só para a administração da Boxly) ficam o nome, a mensalidade sugerida e os limites de cada plano. Começa com os planos aprovados:
+
+| Plano | Mensalidade | Unidades | Pessoas na equipe | Estimativas por ciclo |
+| --- | --- | --- | --- | --- |
+| Essencial | R$ 297 | 1 | 3 | 150 |
+| Profissional | R$ 497 | 3 | 10 | 400 |
+| Rede | R$ 897 | sem limite | sem limite | 1.000 |
+| Cortesia | a combinar | sem limite | sem limite | sem limite |
+
+- **Editar** muda o plano. Limites novos valem na hora para todas as empresas do plano. Um **preço novo** vale só para as próximas empresas: quem já assina continua com a mensalidade combinada, que você muda em Empresas → Plano e cobrança.
+- **Novo plano** cria outro (por exemplo, um plano promocional). Limite em branco = sem limite.
+- **Disponível para novas empresas** desligado tira o plano das opções; quem já tem continua com ele.
+
+O que cada limite faz:
+
+- **Unidades e pessoas na equipe**: ao chegar no limite, o dono não consegue adicionar mais e vê "O seu plano X permite N unidades. Para ampliar, fale com a Boxly." Nada do que já existe é apagado, mesmo se o limite baixar.
+- **Estimativas**: contam do dia do vencimento até a véspera do próximo (vencimento dia 15: de 15 a 14). Sem vencimento, contam no mês do calendário. Por padrão, o excesso **só avisa**: a empresa continua atendendo, a barra fica vermelha em Empresas e o dono vê um aviso na Visão geral (a partir de 80% e ao passar). Com **Bloquear novas estimativas ao atingir a franquia** ligado no plano, ao atingir o limite o cliente vê "estimativa indisponível" com o WhatsApp da empresa, e a equipe vê até quando, até o próximo ciclo.
+- O dono vê o próprio plano e o uso em **Operação → Seu plano**.
+- O limite diário de segurança (`DAILY_ESTIMATE_LIMIT`) continua valendo à parte, para proteger o custo da IA.
+
+### 3.8 Cobrança das empresas (manual, por enquanto)
 
 No começo, o pagamento não passa pelo Boxly:
 
 1. No Mercado Pago, crie um **plano de assinatura** para cada valor e copie o link de pagamento.
-2. Ao criar a empresa (ou em **Cobrança**, na lista), escolha o plano, confira a mensalidade (vem preenchida pelo plano), cole o **link de pagamento** e informe o **primeiro vencimento**. O link vai junto na mensagem com o acesso do dono.
+2. Ao criar a empresa (ou em **Plano e cobrança**, na lista), escolha o plano, confira a mensalidade (vem preenchida pelo plano), cole o **link de pagamento** e informe o **primeiro vencimento**. O link vai junto na mensagem com o acesso do dono.
 3. Quando o pagamento cair no Mercado Pago, clique em **Pagamento recebido** na linha da empresa e informe quantos meses foram pagos (1 no mensal, 12 no anual). O vencimento avança esses meses: pago em dia, mantém o mesmo dia do mês; pago com atraso, conta a partir de hoje.
 
 O que acontece com o vencimento (horário de Brasília):
@@ -206,7 +228,7 @@ O que acontece com o vencimento (horário de Brasília):
 | A partir do dia seguinte ao vencimento, sem pagamento registrado | O painel abre na tela **Acesso suspenso**, com **Pagar agora** (o link) e **Já paguei, verificar**. Operadores veem o aviso para falar com o dono. O link de atendimento dos clientes mostra "Atendimento online indisponível" e o WhatsApp da empresa. |
 | Pagamento registrado em **Pagamento recebido** | Tudo volta na hora. O dono clica em **Já paguei, verificar** ou recarrega a página. |
 
-Sem vencimento preenchido, a empresa não é cobrada nem bloqueada (é o caso da sua própria operação). A franquia de estimativas não bloqueia nada: o excedente aparece em vermelho na lista para você cobrar o extra.
+Sem vencimento preenchido, a empresa não é cobrada nem bloqueada (é o caso da sua própria operação). A franquia de estimativas só bloqueia nos planos com essa opção ligada (veja 3.7); nos demais, o excedente aparece em vermelho na lista para você cobrar o extra.
 
 ## 4. Teste completo pelo celular
 

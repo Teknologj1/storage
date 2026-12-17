@@ -11,20 +11,61 @@ export interface ImageAssetRecord {
  * Subscription of a company. paidUntil is the due date (YYYY-MM-DD, São Paulo time); the day after it, unpaid,
  * the company is blocked. Without paidUntil the company is not billed and never blocked.
  */
-export interface Billing { plan: string | null; planPrice: number | null; paymentUrl: string | null; paidUntil: string | null; daysLeft: number | null; blocked: boolean }
+export interface Billing { plan: string | null; planName: string | null; planPrice: number | null; paymentUrl: string | null; paidUntil: string | null; daysLeft: number | null; blocked: boolean }
 /** unitId: the unit (filial) a person works in; null means the whole company (owners and matriz staff). */
 export interface Membership { tenantId: string; tenantName: string; role: "owner" | "operator"; unitId: string | null; billing: Billing }
 // Dates of the subscription follow Brazilian time, so a company is not blocked at 9 p.m. the day before.
 const TODAY = "(now() AT TIME ZONE 'America/Sao_Paulo')::date";
 const billingColumns = (t: string) =>
-  `${t}.plan, ${t}.plan_price, ${t}.payment_url, to_char(${t}.paid_until, 'YYYY-MM-DD') AS paid_until, (${t}.paid_until - ${TODAY}) AS days_left`;
+  `${t}.plan, (SELECT p.name FROM plans p WHERE p.id=${t}.plan) AS plan_name, ${t}.plan_price, ${t}.payment_url, to_char(${t}.paid_until, 'YYYY-MM-DD') AS paid_until, (${t}.paid_until - ${TODAY}) AS days_left`;
 const toBilling = (row: Record<string, any>): Billing => {
   const daysLeft = row.days_left === null || row.days_left === undefined ? null : Number(row.days_left);
   return {
-    plan: row.plan ?? null, planPrice: row.plan_price === null || row.plan_price === undefined ? null : Number(row.plan_price),
+    plan: row.plan ?? null, planName: row.plan_name ?? null, planPrice: row.plan_price === null || row.plan_price === undefined ? null : Number(row.plan_price),
     paymentUrl: row.payment_url ?? null, paidUntil: row.paid_until ?? null, daysLeft, blocked: daysLeft !== null && daysLeft < 0,
   };
 };
+/** A plan sold to companies; a null limit is unlimited. */
+export interface Plan {
+  id: string; name: string; price: number | null; maxUnits: number | null; maxMembers: number | null; maxEstimates: number | null;
+  /** On: new estimates are refused once the cycle's allowance is used; off: they go on and the excess shows. */
+  blockEstimates: boolean; active: boolean; sort: number;
+}
+export type PlanInput = Omit<Plan, "id" | "sort">;
+/** Limits set for one company (null: the plan's). */
+export interface LimitOverrides { maxUnits: number | null; maxMembers: number | null; maxEstimates: number | null }
+/** What a company may use and what it uses now; estimates count in the cycle of its due date. */
+export interface PlanStatus {
+  plan: Plan | null; overrides: LimitOverrides;
+  limits: { units: number | null; members: number | null; estimates: number | null; blockEstimates: boolean };
+  usage: { units: number; members: number; estimates: number };
+  cycle: { start: string; end: string };
+}
+const toPlan = (row: Record<string, any>): Plan => ({
+  id: row.id, name: row.name, price: row.price === null ? null : Number(row.price),
+  maxUnits: row.max_units, maxMembers: row.max_members, maxEstimates: row.max_estimates,
+  blockEstimates: row.block_estimates, active: row.active, sort: row.sort,
+});
+/** Today in Brazil (YYYY-MM-DD). */
+export const todaySaoPaulo = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+const isoDate = (d: Date) => d.toISOString().slice(0, 10);
+const dayIn = (year: number, month: number, day: number) => new Date(Date.UTC(year, month, Math.min(day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate())));
+/**
+ * The allowance cycle that contains `today`: from the due day of one month to the day before the due day of the
+ * next (due on the 15th: 15th to 14th; a due day missing in a month falls on its last day). Without a due date,
+ * the calendar month.
+ */
+export function usageCycle(paidUntil: string | null, today: string): { start: string; end: string } {
+  const [y, m] = today.split("-").map(Number) as [number, number];
+  if (!paidUntil) return { start: isoDate(new Date(Date.UTC(y, m - 1, 1))), end: isoDate(new Date(Date.UTC(y, m, 0))) };
+  const day = Number(paidUntil.slice(8, 10));
+  let start = dayIn(y, m - 1, day);
+  if (isoDate(start) > today) start = dayIn(y, m - 2, day);
+  const next = dayIn(start.getUTCFullYear(), start.getUTCMonth() + 1, day);
+  return { start: isoDate(start), end: isoDate(new Date(next.getTime() - 86400000)) };
+}
+const effective = (override: number | null, plan: Plan | null, key: "maxUnits" | "maxMembers" | "maxEstimates") =>
+  override ?? (plan ? plan[key] : null);
 export interface TeamMember { email: string; role: Membership["role"]; unitId: string | null; userId: string | undefined; createdAt: string }
 export interface EstimateRecord { tenantId: string; unitId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult; photoAssetIds: string[] }
 /** The main unit of every company; it always exists and cannot be deleted. */
@@ -33,8 +74,9 @@ export interface UnitRecord { id: string; name: string; kind: "matriz" | "filial
 /** A company as the platform admin sees it. */
 export interface TenantOverview {
   id: string; name: string; createdAt: string; owners: string[]; members: number; units: number; estimates30d: number; quotes30d: number;
-  /** Estimates since the first day of the current month (plan allowance). */
-  estimatesMonth: number; billing: Billing;
+  billing: Billing;
+  /** Plan, limits and use in the current cycle. */
+  plan: PlanStatus;
 }
 export interface TenantRecord {
   id: string; name: string; whatsapp: string | null;
@@ -129,14 +171,84 @@ export class PostgresStore implements AuditRepository {
         (SELECT count(*)::int FROM tenant_units u WHERE u.tenant_id=t.id) AS units,
         (SELECT count(*)::int FROM estimates e WHERE e.tenant_id=t.id AND e.created_at > now() - interval '30 days') AS estimates30d,
         (SELECT count(*)::int FROM quote_requests q WHERE q.tenant_id=t.id AND q.created_at > now() - interval '30 days') AS quotes30d,
-        (SELECT count(*)::int FROM estimates e WHERE e.tenant_id=t.id AND e.created_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo') AS estimates_month,
-        ${billingColumns("t")}
+        ${billingColumns("t")},
+        t.max_units, t.max_members, t.max_estimates
       FROM tenants t ORDER BY t.created_at, t.id`);
-    return r.rows.map((row) => ({
-      id: row.id, name: row.name, createdAt: new Date(row.created_at).toISOString(), owners: row.owners,
-      members: row.members, units: row.units, estimates30d: row.estimates30d, quotes30d: row.quotes30d,
-      estimatesMonth: row.estimates_month, billing: toBilling(row),
-    }));
+    const plans = new Map((await this.listPlans()).map((plan) => [plan.id, plan]));
+    const today = todaySaoPaulo();
+    const cycles = r.rows.map((row) => usageCycle(row.paid_until ?? null, today));
+    const counts = await this.pool.query(
+      `SELECT c.tid, (SELECT count(*)::int FROM estimates e WHERE e.tenant_id=c.tid AND e.created_at >= (c.start::timestamp AT TIME ZONE 'America/Sao_Paulo')) AS n
+       FROM unnest($1::text[], $2::date[]) AS c(tid, start)`, [r.rows.map((row) => row.id), cycles.map((c) => c.start)]);
+    const estimates = new Map(counts.rows.map((row) => [row.tid as string, row.n as number]));
+    return r.rows.map((row, i) => {
+      const plan = plans.get(row.plan) ?? null;
+      const overrides = { maxUnits: row.max_units, maxMembers: row.max_members, maxEstimates: row.max_estimates };
+      return {
+        id: row.id, name: row.name, createdAt: new Date(row.created_at).toISOString(), owners: row.owners,
+        members: row.members, units: row.units, estimates30d: row.estimates30d, quotes30d: row.quotes30d, billing: toBilling(row),
+        plan: {
+          plan, overrides,
+          limits: { units: effective(overrides.maxUnits, plan, "maxUnits"), members: effective(overrides.maxMembers, plan, "maxMembers"), estimates: effective(overrides.maxEstimates, plan, "maxEstimates"), blockEstimates: plan?.blockEstimates ?? false },
+          usage: { units: row.units, members: row.members, estimates: estimates.get(row.id) ?? 0 },
+          cycle: cycles[i]!,
+        },
+      };
+    });
+  }
+
+  // Plans (Planos menu) and the limits of each company.
+  async listPlans(): Promise<Plan[]> {
+    const r = await this.pool.query("SELECT * FROM plans ORDER BY sort, created_at, id");
+    return r.rows.map(toPlan);
+  }
+  async getPlan(id: string): Promise<Plan | undefined> {
+    const r = await this.pool.query("SELECT * FROM plans WHERE id=$1", [id]);
+    return r.rows[0] ? toPlan(r.rows[0]) : undefined;
+  }
+  /** Companies on each plan. */
+  async planCompanies(): Promise<Map<string, number>> {
+    const r = await this.pool.query("SELECT plan, count(*)::int AS n FROM tenants WHERE plan IS NOT NULL GROUP BY plan");
+    return new Map(r.rows.map((row) => [row.plan as string, row.n as number]));
+  }
+  /** Creates a plan at the end of the list; false when the id is taken. */
+  async createPlan(id: string, input: PlanInput): Promise<boolean> {
+    const r = await this.pool.query(
+      `INSERT INTO plans(id, name, price, max_units, max_members, max_estimates, block_estimates, active, sort)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,(SELECT COALESCE(max(sort),0)+1 FROM plans)) ON CONFLICT (id) DO NOTHING`,
+      [id, input.name, input.price, input.maxUnits, input.maxMembers, input.maxEstimates, input.blockEstimates, input.active]);
+    return (r.rowCount ?? 0) > 0;
+  }
+  async updatePlan(id: string, input: PlanInput): Promise<boolean> {
+    const r = await this.pool.query(
+      "UPDATE plans SET name=$2, price=$3, max_units=$4, max_members=$5, max_estimates=$6, block_estimates=$7, active=$8 WHERE id=$1",
+      [id, input.name, input.price, input.maxUnits, input.maxMembers, input.maxEstimates, input.blockEstimates, input.active]);
+    return (r.rowCount ?? 0) > 0;
+  }
+  async setLimitOverrides(tenantId: string, input: LimitOverrides): Promise<void> {
+    await this.pool.query("UPDATE tenants SET max_units=$2, max_members=$3, max_estimates=$4 WHERE id=$1",
+      [tenantId, input.maxUnits, input.maxMembers, input.maxEstimates]);
+  }
+  /** One company's plan, limits and use (for its owners and for the checks). */
+  async planStatus(tenantId: string): Promise<PlanStatus | undefined> {
+    const r = await this.pool.query(
+      `SELECT t.plan, to_char(t.paid_until, 'YYYY-MM-DD') AS paid_until, t.max_units, t.max_members, t.max_estimates,
+        (SELECT count(*)::int FROM tenant_units u WHERE u.tenant_id=t.id) AS units,
+        (SELECT count(*)::int FROM tenant_members m WHERE m.tenant_id=t.id) AS members
+       FROM tenants t WHERE t.id=$1`, [tenantId]);
+    const row = r.rows[0];
+    if (!row) return undefined;
+    const plan = row.plan ? await this.getPlan(row.plan) ?? null : null;
+    const cycle = usageCycle(row.paid_until ?? null, todaySaoPaulo());
+    const counted = await this.pool.query(
+      "SELECT count(*)::int AS n FROM estimates WHERE tenant_id=$1 AND created_at >= ($2::date::timestamp AT TIME ZONE 'America/Sao_Paulo')", [tenantId, cycle.start]);
+    const overrides = { maxUnits: row.max_units, maxMembers: row.max_members, maxEstimates: row.max_estimates };
+    return {
+      plan, overrides,
+      limits: { units: effective(overrides.maxUnits, plan, "maxUnits"), members: effective(overrides.maxMembers, plan, "maxMembers"), estimates: effective(overrides.maxEstimates, plan, "maxEstimates"), blockEstimates: plan?.blockEstimates ?? false },
+      usage: { units: row.units, members: row.members, estimates: counted.rows[0].n },
+      cycle,
+    };
   }
   async getBilling(tenantId: string): Promise<Billing | undefined> {
     const r = await this.pool.query(`SELECT ${billingColumns("t")} FROM tenants t WHERE t.id=$1`, [tenantId]);

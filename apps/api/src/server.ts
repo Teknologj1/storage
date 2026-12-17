@@ -12,12 +12,12 @@ import { DEMO_BOXES } from "./demo-catalog.js";
 import { emailConfigured, passwordResetEmail, publicAppUrl, quoteNoticeEmail, sendEmail } from "./mailer.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, platformAdminEmails, postgresPoolConfig, readEnv, visionMode, visionProviderLooksLikeKey } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
-import { MAIN_UNIT, PostgresStore, QUOTE_STATUSES, type BoxInput, type EstimateRecord, type Membership, type QuoteRecord, type QuoteStatus, type TenantRecord, type UnitRecord } from "./persistence.js";
+import { MAIN_UNIT, PostgresStore, QUOTE_STATUSES, type BoxInput, type LimitOverrides, type Plan, type PlanInput, type PlanStatus, type EstimateRecord, type Membership, type QuoteRecord, type QuoteStatus, type TenantRecord, type UnitRecord } from "./persistence.js";
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.10.0";
+export const API_VERSION = "0.11.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -478,7 +478,7 @@ const billingView = (m: Membership, platform: boolean) => {
   const { billing } = m;
   const blocked = billing.blocked && !platform;
   const base = { paidUntil: billing.paidUntil, daysLeft: billing.daysLeft, blocked };
-  return m.role === "owner" ? { ...base, plan: billing.plan, planPrice: billing.planPrice, paymentUrl: billing.paymentUrl } : base;
+  return m.role === "owner" ? { ...base, plan: billing.plan, planName: billing.planName, planPrice: billing.planPrice, paymentUrl: billing.paymentUrl } : base;
 };
 const sessionBody = (user: AuthUser, memberships: Membership[], current: Membership) => {
   const platform = platformAdminEmails().includes(user.email);
@@ -679,6 +679,7 @@ app.post<{ Body: { email?: unknown; role?: unknown; unitId?: unknown } }>("/api/
   if (await store.getMember(principal.tenantId, email)) {
     return reply.code(409).send({ error: "member_exists", message: "Esta pessoa já faz parte da equipe." });
   }
+  await checkPlanLimit(store, principal.tenantId, "members");
   const admin = adminOf(auth);
   await limit(store, "team-add:" + principal.tenantId, 30, 3600, "Muitos cadastros em pouco tempo. Aguarde alguns minutos e tente novamente.");
   const password = temporaryPassword();
@@ -911,6 +912,19 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
     }
     if (await store.countEstimatesSince(tenantId, 24) >= dailyEstimateLimit()) {
       throw new HttpError(429, "daily_limit_reached", "Esta operação atingiu o limite diário de estimativas. Tente novamente amanhã ou fale com o atendimento.");
+    }
+    // Plan allowance: by default the excess only shows (nobody loses a customer); a plan may block it.
+    const plan = await store.planStatus(tenantId);
+    if (plan?.limits.blockEstimates && plan.limits.estimates !== null && plan.usage.estimates >= plan.limits.estimates) {
+      let contact = "";
+      if (principal.kind === "customer") {
+        const [tenant, unit] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, principal.unitId)]);
+        const number = unit?.whatsapp ?? tenant?.whatsapp;
+        if (number) contact = " " + phoneBR(number);
+      }
+      throw new HttpError(429, "plan_estimates_reached", principal.kind === "customer"
+        ? "A estimativa online desta empresa está indisponível no momento. Fale com a equipe pelo WhatsApp" + contact + "."
+        : `O seu ${planName(plan)} chegou a ${plan.limits.estimates} estimativas neste ciclo (até ${brDate(plan.cycle.end)}). Para ampliar, fale com a Boxly.`);
     }
     const photos = body.photos;
     const photoAssets = await Promise.all(photos.map(async (photo) => ({ photo, asset: await store.getAsset(tenantId, photo.assetId) })));
@@ -1291,6 +1305,7 @@ app.post<{ Body: UnitInput }>("/api/v1/units", async (request, reply) => {
   const fields = unitFields(request.body);
   if ("error" in fields) return reply.code(400).send(fields);
   const { store } = await getServices();
+  await checkPlanLimit(store, principal.tenantId, "units");
   await limit(store, "unit-add:" + principal.tenantId, 30, 3600, "Muitas unidades criadas em pouco tempo. Aguarde alguns minutos e tente novamente.");
   if ((await store.listUnits(principal.tenantId)).length >= 100) {
     return reply.code(409).send({ error: "too_many_units", message: "Limite de 100 unidades por empresa." });
@@ -1346,18 +1361,24 @@ app.get("/api/v1/admin/tenants", async (request, reply) => {
   return { tenants: tenants.map((tenant) => ({ ...tenant, customerPath: customerPath(tenant.id) })) };
 });
 
-const PLANS = ["essencial", "profissional", "rede", "cortesia"] as const;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const validDate = (value: string) => DATE_RE.test(value) && !Number.isNaN(Date.parse(value + "T12:00:00Z")) && new Date(value + "T12:00:00Z").toISOString().startsWith(value);
 interface BillingInput { plan?: unknown; planPrice?: unknown; paymentUrl?: unknown; paidUntil?: unknown }
+const PLAN_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const INVALID_PLAN = { error: "invalid_plan", message: "Plano inválido. Escolha um dos planos da tela Planos." };
+/** The plan sent must exist; an inactive one only stays on a company that already has it. */
+async function planAllowed(store: PostgresStore, plan: string | null | undefined, current: string | null): Promise<boolean> {
+  if (!plan || plan === current) return true;
+  return (await store.getPlan(plan))?.active === true;
+}
 /** Reads the billing fields sent: undefined keeps the stored value, null or "" clears it. */
 function billingFields(body: BillingInput | undefined): { error: string; message: string } | { plan?: string | null; planPrice?: number | null; paymentUrl?: string | null; paidUntil?: string | null } {
   const out: { plan?: string | null; planPrice?: number | null; paymentUrl?: string | null; paidUntil?: string | null } = {};
   const b = body ?? {};
   if (b.plan !== undefined) {
     if (isBlank(b.plan)) out.plan = null;
-    else if (typeof b.plan === "string" && (PLANS as readonly string[]).includes(b.plan)) out.plan = b.plan;
-    else return { error: "invalid_plan", message: "Plano inválido. Use Essencial, Profissional, Rede ou Cortesia." };
+    else if (typeof b.plan === "string" && PLAN_ID_RE.test(b.plan)) out.plan = b.plan;
+    else return INVALID_PLAN;
   }
   if (b.planPrice !== undefined) {
     if (b.planPrice === null || b.planPrice === "") out.planPrice = null;
@@ -1381,6 +1402,7 @@ app.post<{ Body: { name?: unknown; id?: unknown; ownerEmail?: unknown } & Billin
   const principal = await platformAdmin(request, reply);
   const billing = billingFields(request.body);
   if ("error" in billing) return reply.code(400).send(billing);
+  if (!await planAllowed((await getServices()).store, billing.plan, null)) return reply.code(400).send(INVALID_PLAN);
   const name = personName(request.body?.name);
   if (name.length < 2 || name.length > 80) return reply.code(400).send({ error: "invalid_name", message: "Informe o nome da empresa (2 a 80 caracteres)." });
   const id = isBlank(request.body?.id) ? slugOf(name) : tenantFrom(request.body?.id);
@@ -1410,14 +1432,21 @@ app.post<{ Body: { name?: unknown; id?: unknown; ownerEmail?: unknown } & Billin
 
 // Subscription of a company (manual for now: the payment link is a recurring Mercado Pago plan, and the
 // platform admin records each payment; the day after the due date, unpaid, the company is blocked).
-app.patch<{ Params: { id: string }; Body: BillingInput }>("/api/v1/admin/tenants/:id", async (request, reply) => {
+app.patch<{ Params: { id: string }; Body: BillingInput & LimitsInput }>("/api/v1/admin/tenants/:id", async (request, reply) => {
   await platformAdmin(request, reply);
   const fields = billingFields(request.body);
   if ("error" in fields) return reply.code(400).send(fields);
+  const limits = limitFields(request.body);
+  if ("error" in limits) return reply.code(400).send(limits);
   const { store } = await getServices();
   const tenantId = tenantFrom(request.params.id);
   const current = tenantId ? await store.getBilling(tenantId) : undefined;
   if (!tenantId || !current) return reply.code(404).send({ error: "tenant_not_found", message: "Empresa não encontrada." });
+  if (!await planAllowed(store, fields.plan, current.plan)) return reply.code(400).send(INVALID_PLAN);
+  if (Object.keys(limits).length) {
+    const stored = (await store.planStatus(tenantId))!.overrides;
+    await store.setLimitOverrides(tenantId, { ...stored, ...limits });
+  }
   await store.setBilling(tenantId, {
     plan: fields.plan !== undefined ? fields.plan : current.plan,
     planPrice: fields.planPrice !== undefined ? fields.planPrice : current.planPrice,
@@ -1425,8 +1454,105 @@ app.patch<{ Params: { id: string }; Body: BillingInput }>("/api/v1/admin/tenants
     paidUntil: fields.paidUntil !== undefined ? fields.paidUntil : current.paidUntil,
   });
   request.log.info({ tenantId }, "tenant billing updated");
-  return { id: tenantId, billing: await store.getBilling(tenantId) };
+  return { id: tenantId, billing: await store.getBilling(tenantId), plan: await store.planStatus(tenantId) };
 });
+
+// ---------------------------------------------------------------------------
+// Plans (Planos menu): what each plan costs and allows. A new price only suggests the price of new companies;
+// each company keeps the price it closed (tenants.plan_price). A blank limit is unlimited.
+interface LimitsInput { maxUnits?: unknown; maxMembers?: unknown; maxEstimates?: unknown }
+const LIMIT_KEYS = ["maxUnits", "maxMembers", "maxEstimates"] as const;
+const INVALID_LIMIT = { error: "invalid_limit", message: "Use números inteiros (de 0 a 100 000) nos limites, ou deixe em branco para ilimitado." };
+const limitValue = (value: unknown): number | null | undefined =>
+  value === null || value === "" ? null : Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 100_000 ? value as number : undefined;
+/** Limits sent: absent keeps, null or "" clears (unlimited, or the plan's for a company). */
+function limitFields(body: LimitsInput | undefined): { error: string; message: string } | Partial<LimitOverrides> {
+  const out: Partial<LimitOverrides> = {};
+  for (const key of LIMIT_KEYS) {
+    if (body?.[key] === undefined) continue;
+    const value = limitValue(body[key]);
+    if (value === undefined) return INVALID_LIMIT;
+    out[key] = value;
+  }
+  return out;
+}
+type PlanBody = { name?: unknown; price?: unknown; blockEstimates?: unknown; active?: unknown } & LimitsInput;
+function planFields(body: PlanBody | undefined, stored?: Plan): { error: string; message: string } | PlanInput {
+  const name = body?.name === undefined && stored ? stored.name : personName(body?.name);
+  if (name.length < 2 || name.length > 40) return { error: "invalid_plan_name", message: "Dê um nome ao plano (2 a 40 caracteres)." };
+  let price = stored?.price ?? null;
+  if (body?.price !== undefined) {
+    if (body.price === null || body.price === "") price = null;
+    else if (validPrice(body.price)) price = Math.round((body.price as number) * 100) / 100;
+    else return { error: "invalid_plan_price", message: "Informe a mensalidade em reais (ex.: 297) ou deixe em branco." };
+  }
+  const limits = limitFields(body);
+  if ("error" in limits) return limits;
+  for (const key of ["blockEstimates", "active"] as const) {
+    if (body?.[key] !== undefined && typeof body[key] !== "boolean") return { error: "invalid_plan", message: "Opção inválida no plano." };
+  }
+  return {
+    name, price,
+    maxUnits: limits.maxUnits !== undefined ? limits.maxUnits : stored?.maxUnits ?? null,
+    maxMembers: limits.maxMembers !== undefined ? limits.maxMembers : stored?.maxMembers ?? null,
+    maxEstimates: limits.maxEstimates !== undefined ? limits.maxEstimates : stored?.maxEstimates ?? null,
+    blockEstimates: typeof body?.blockEstimates === "boolean" ? body.blockEstimates : stored?.blockEstimates ?? false,
+    active: typeof body?.active === "boolean" ? body.active : stored?.active ?? true,
+  };
+}
+const plansBody = async (store: PostgresStore) => {
+  const [plans, companies] = await Promise.all([store.listPlans(), store.planCompanies()]);
+  return { plans: plans.map((plan) => ({ ...plan, companies: companies.get(plan.id) ?? 0 })) };
+};
+app.get("/api/v1/admin/plans", async (request, reply) => {
+  await platformAdmin(request, reply);
+  return plansBody((await getServices()).store);
+});
+app.post<{ Body: PlanBody & { id?: unknown } }>("/api/v1/admin/plans", async (request, reply) => {
+  await platformAdmin(request, reply);
+  const fields = planFields(request.body);
+  if ("error" in fields) return reply.code(400).send(fields);
+  const id = isBlank(request.body?.id) ? slugOf(fields.name) : typeof request.body?.id === "string" ? request.body.id.trim().toLowerCase() : "";
+  if (!PLAN_ID_RE.test(id)) return reply.code(400).send({ error: "invalid_plan_id", message: "Use no código do plano só letras minúsculas, números e hífen." });
+  const { store } = await getServices();
+  if (!await store.createPlan(id, fields)) return reply.code(409).send({ error: "plan_exists", message: "Já existe um plano com este código. Escolha outro nome." });
+  return reply.code(201).send(await plansBody(store));
+});
+app.patch<{ Params: { id: string }; Body: PlanBody }>("/api/v1/admin/plans/:id", async (request, reply) => {
+  await platformAdmin(request, reply);
+  const { store } = await getServices();
+  const stored = PLAN_ID_RE.test(request.params.id) ? await store.getPlan(request.params.id) : undefined;
+  if (!stored) return reply.code(404).send({ error: "plan_not_found", message: "Plano não encontrado." });
+  const fields = planFields(request.body, stored);
+  if ("error" in fields) return reply.code(400).send(fields);
+  await store.updatePlan(stored.id, fields);
+  return plansBody(store);
+});
+
+// The company's own plan and use (Operação → Seu plano; the warning in Visão geral).
+app.get("/api/v1/plan", async (request, reply) => {
+  const principal = await operator(request, reply);
+  const { store } = await getServices();
+  const status = await store.planStatus(principal.tenantId);
+  if (!status) throw new HttpError(404, "tenant_not_found", "Operação não encontrada.");
+  const { overrides: _overrides, plan, ...rest } = status;
+  return { ...rest, plan: plan ? { id: plan.id, name: plan.name } : null };
+});
+/** 5511988887777 → (11) 98888-7777. */
+const phoneBR = (digits: string) => {
+  const local = digits.startsWith("55") && digits.length >= 12 ? digits.slice(2) : digits;
+  return local.length >= 10 ? `(${local.slice(0, 2)}) ${local.slice(2, -4)}-${local.slice(-4)}` : digits;
+};
+const brDate = (iso: string) => iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4);
+const planName = (status: PlanStatus) => status.plan ? "plano " + status.plan.name : "plano";
+/** Units and team: a company at its plan's limit adds no more (what it already has stays). */
+async function checkPlanLimit(store: PostgresStore, tenantId: string, kind: "units" | "members"): Promise<void> {
+  const status = await store.planStatus(tenantId);
+  const limit = status?.limits[kind];
+  if (!status || limit === null || limit === undefined || status.usage[kind] < limit) return;
+  const what = kind === "units" ? (limit === 1 ? "1 unidade" : limit + " unidades") : (limit === 1 ? "1 pessoa na equipe" : limit + " pessoas na equipe");
+  throw new HttpError(403, kind === "units" ? "plan_limit_units" : "plan_limit_members", `O seu ${planName(status)} permite ${what}. Para ampliar, fale com a Boxly.`);
+}
 
 app.post<{ Params: { id: string }; Body: { months?: unknown } }>("/api/v1/admin/tenants/:id/payments", async (request, reply) => {
   await platformAdmin(request, reply);
