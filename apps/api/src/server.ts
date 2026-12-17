@@ -2,7 +2,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import { randomBytes, randomUUID } from "node:crypto";
-import { ALGORITHM_VERSION, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
+import { ALGORITHM_VERSION, boxFloorAreaM2, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
 import { DemoVisionProvider, type VisionAnalysisProvider } from "@espaco/vision-provider";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
 import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco/vision-provider/anthropic.js";
@@ -12,12 +12,12 @@ import { DEMO_BOXES } from "./demo-catalog.js";
 import { emailConfigured, passwordResetEmail, publicAppUrl, quoteNoticeEmail, sendEmail } from "./mailer.js";
 import { ENV, StartupError, configPresence, describeDatabaseError, isVercel, ownerEmails, platformAdminEmails, postgresPoolConfig, readEnv, visionMode, visionProviderLooksLikeKey } from "./config.js";
 import { ALLOWED_IMAGE_TYPES, LocalImageStorage, SupabaseImageStorage, type ImageStorage } from "./image-storage.js";
-import { MAIN_UNIT, PostgresStore, QUOTE_STATUSES, type BoxInput, type LimitOverrides, type Plan, type PlanInput, type PlanStatus, type EstimateRecord, type Membership, type QuoteRecord, type QuoteStatus, type TenantRecord, type UnitRecord } from "./persistence.js";
+import { MAIN_UNIT, PostgresStore, QUOTE_STATUSES, type BoxInput, type PricedBox, type LimitOverrides, type Plan, type PlanInput, type PlanStatus, type EstimateRecord, type Membership, type QuoteRecord, type QuoteStatus, type TenantRecord, type UnitRecord } from "./persistence.js";
 import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappLink } from "./quotes.js";
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.11.0";
+export const API_VERSION = "0.12.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -388,9 +388,10 @@ const platformAdmin = async (request: FastifyRequest, reply: FastifyReply): Prom
   return principal;
 };
 
-/** Customers see only their unit; filial staff only theirs; owners and matriz staff, every unit of the company. */
+/** Filial staff see only their unit; owners and matriz staff, every unit of the company. Customers see the estimates
+ * of their own session (checked where it matters), whatever unit they picked or sent the quote to. */
 const canSeeUnit = (principal: Principal, unitId: string) =>
-  principal.kind === "customer" ? principal.unitId === unitId : principal.unitId === null || principal.unitId === unitId;
+  principal.kind === "customer" || principal.unitId === null || principal.unitId === unitId;
 const unitNotFound = () => new HttpError(404, "unit_not_found", "Unidade não encontrada.");
 
 /** The unit an operator works on in this request: their own when tied to one, otherwise the one asked (the matriz by default). */
@@ -756,7 +757,57 @@ const tenantBody = (tenant: TenantRecord, role: string) => ({ ...tenant, brand: 
 
 // ---------------------------------------------------------------------------
 /** What the customer page shows about a unit (a filial may have its own WhatsApp). */
-const publicUnit = (unit: UnitRecord) => ({ id: unit.id, name: unit.name, kind: unit.kind });
+const publicUnit = (unit: UnitRecord) => ({ id: unit.id, name: unit.name, kind: unit.kind, address: unit.address });
+
+// ---------------------------------------------------------------------------
+// Network (companies with more than one unit): where else the customer's items fit in a free box.
+const plainBox = ({ monthlyPrice: _p, freeCount: _f, totalCount: _t, ...box }: PricedBox): StorageBox => box;
+const smallerThan = (box: StorageBox, other: StorageBox | undefined) => !other || boxFloorAreaM2(box) < boxFloorAreaM2(other) - 1e-6;
+/**
+ * For the customer: other units with a box free right now (a counted free box, never an untracked size) that holds
+ * the items and is smaller than the one indicated in their unit, or any box when their unit has none. No prices.
+ */
+async function customerNetwork(store: PostgresStore, tenantId: string, unitId: string, estimateId: string, analysis: VisionAnalysis, result: EstimateResult) {
+  const units = await store.listUnits(tenantId);
+  if (units.length < 2) return [];
+  const options = [];
+  for (const unit of units) {
+    if (unit.id === unitId) continue;
+    const free = (await store.getPricedBoxes(tenantId, unit.id)).filter((b) => b.available && (b.freeCount ?? 0) > 0).map(plainBox);
+    const box = recommendBox(estimateId, analysis, free).recommendation?.box;
+    if (box && smallerThan(box, result.recommendation?.box)) options.push({ unit: publicUnit(unit), box });
+  }
+  return options.sort((a, b) => boxFloorAreaM2(a.box) - boxFloorAreaM2(b.box)).slice(0, 3);
+}
+/** For the team: the box that holds the items in each unit (as the customer page would pick it), its price and free count. */
+async function teamNetwork(store: PostgresStore, tenantId: string, unitId: string, estimateId: string, analysis: VisionAnalysis, result: EstimateResult) {
+  const units = await store.listUnits(tenantId);
+  if (units.length < 2) return [];
+  const rows = [];
+  for (const unit of units) {
+    const priced = await store.getPricedBoxes(tenantId, unit.id);
+    const offered = priced.filter((b) => b.available && b.freeCount !== 0);
+    const box = recommendBox(estimateId, analysis, offered.map(plainBox)).recommendation?.box;
+    const row = box ? priced.find((b) => b.id === box.id) : undefined;
+    rows.push({
+      unit: publicUnit(unit), current: unit.id === unitId,
+      box: box ?? null, monthlyPrice: row?.monthlyPrice ?? null, freeCount: row?.freeCount ?? null,
+      smaller: !!box && unit.id !== unitId && smallerThan(box, result.recommendation?.box),
+    });
+  }
+  return rows;
+}
+/** Recalculates an estimate with another unit's catalog and moves it (and its quote) there. */
+async function moveEstimateTo(store: PostgresStore, estimateId: string, record: EstimateRecord, unitId: string, actor: "customer" | "operator"): Promise<EstimateRecord> {
+  const calculated = recommendBox(estimateId, record.analysis, await store.getBoxes(record.tenantId, unitId));
+  const result: EstimateResult = { ...calculated, ...(record.result.createdAt ? { createdAt: record.result.createdAt } : {}) };
+  await store.moveEstimate(estimateId, unitId, result);
+  await appendAudit(store, {
+    estimateId, tenantId: record.tenantId, type: "estimate.unit_changed", actor,
+    payload: { from: record.unitId, to: unitId, recommendedBoxId: result.recommendation?.box.id ?? null },
+  });
+  return { ...record, unitId, result };
+}
 
 // Customer session for the public estimate page: /estimar/ (main operation), /estimar/?empresa=<tenant>
 // and, for a filial, &unidade=<unit>. Estimates of the session belong to that unit (its catalog and its team).
@@ -765,17 +816,25 @@ app.post<{ Body: { tenantId?: unknown; unitId?: unknown; embed?: unknown } }>("/
   const embed = request.body?.embed === true;
   const requested = request.body?.tenantId;
   const tenantId = isBlank(requested) ? DEMO_TENANT : tenantFrom(requested);
-  const unitId = isBlank(request.body?.unitId) ? MAIN_UNIT : unitFrom(request.body?.unitId);
+  // The company link has no unit: a network's customer picks one on the page. A unit's own link comes with it chosen.
+  const linkUnit = !isBlank(request.body?.unitId);
+  const unitId = linkUnit ? unitFrom(request.body?.unitId) : MAIN_UNIT;
   if (!tenantId || !unitId) return reply.code(400).send({ error: "invalid_tenant", message: "Link de atendimento inválido." });
   const { store } = await getServices();
-  const [tenant, unit, billing] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, unitId), store.getBilling(tenantId)]);
+  const [tenant, unit, billing, units] = await Promise.all([store.getTenant(tenantId), store.getUnit(tenantId, unitId), store.getBilling(tenantId), store.listUnits(tenantId)]);
   if (!tenant || !unit) return reply.code(404).send({ error: "tenant_not_found", message: "Link de atendimento inválido ou desativado." });
   if (billing?.blocked) return reply.code(403).send({ error: "tenant_suspended", message: SUSPENDED_MESSAGE, tenant: publicTenant(tenant) });
+  const unitList = units.map(publicUnit);
   const current = customerToken(request);
   if (current) {
     const session = await store.getCustomerSession(sha256(current));
-    if (session?.tenantId === tenantId && session.unitId === unitId) {
-      return { tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: session.expiresAt, ...(embed ? { sessionToken: current } : {}) };
+    // Back on the company link, the visitor keeps the unit they had picked.
+    if (session?.tenantId === tenantId && (session.unitId === unitId || !linkUnit)) {
+      const sessionUnit = units.find((u) => u.id === session.unitId) ?? unit;
+      return {
+        tenant: publicTenant(tenant), unit: publicUnit(sessionUnit), units: unitList, unitChosen: true,
+        expiresAt: session.expiresAt, ...(embed ? { sessionToken: current } : {}),
+      };
     }
   }
   await limit(store, "session-ip:" + clientIp(request), 30, 3600, "Muitos atendimentos iniciados a partir desta rede. Aguarde alguns minutos e tente novamente.");
@@ -783,7 +842,20 @@ app.post<{ Body: { tenantId?: unknown; unitId?: unknown; embed?: unknown } }>("/
   const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_HOURS * 3600 * 1000);
   await store.createCustomerSession({ id: randomUUID(), tenantId, unitId, tokenHash: sha256(token), expiresAt });
   reply.header("set-cookie", serializeCookie(COOKIE.customer, token, { maxAge: CUSTOMER_SESSION_HOURS * 3600, secure: secureCookies(request) }));
-  return reply.code(201).send({ tenant: publicTenant(tenant), unit: publicUnit(unit), expiresAt: expiresAt.toISOString(), ...(embed ? { sessionToken: token } : {}) });
+  return reply.code(201).send({
+    tenant: publicTenant(tenant), unit: publicUnit(unit), units: unitList, unitChosen: linkUnit || units.length < 2,
+    expiresAt: expiresAt.toISOString(), ...(embed ? { sessionToken: token } : {}),
+  });
+});
+// The customer picks the unit on the page (or changes it): their next estimates use its catalog and team.
+app.put<{ Body: { unitId?: unknown } }>("/api/public/v1/sessions/unit", async (request, reply) => {
+  const principal = await customer(request, reply) as CustomerPrincipal;
+  const unitId = unitFrom(request.body?.unitId);
+  const { store } = await getServices();
+  const unit = unitId ? await store.getUnit(principal.tenantId, unitId) : undefined;
+  if (!unit) return reply.code(400).send({ error: "invalid_unit", message: "Escolha uma das unidades da lista." });
+  await store.setCustomerSessionUnit(principal.sessionId, unit.id);
+  return { unit: publicUnit(unit) };
 });
 
 // ---------------------------------------------------------------------------
@@ -1010,7 +1082,8 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
       estimateId: request.params.id, tenantId: record.tenantId, type: "recommendation.generated", actor: "system",
       payload: { algorithmVersion: result.algorithmVersion, status: result.status, recommendedBoxId: result.recommendation?.box.id ?? null },
     });
-    return result;
+    if (principal.kind !== "customer") return result;
+    return { ...result, network: await customerNetwork(store, record.tenantId, record.unitId, request.params.id, analysis, result) };
   });
 
   app.get<{ Params: { id: string } }>(`${prefix}/estimates/:id`, async (request, reply) => {
@@ -1029,7 +1102,7 @@ const quoteNotFound = () => new HttpError(404, "quote_not_found", "Cotação nã
 const isQuoteStatus = (value: unknown): value is QuoteStatus => typeof value === "string" && (QUOTE_STATUSES as readonly string[]).includes(value);
 const personName = (value: unknown) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().replace(/\s+/g, " ") : "";
 
-app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; email?: unknown; contactConsent?: unknown } }>("/api/public/v1/estimates/:id/quote", async (request, reply) => {
+app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; email?: unknown; contactConsent?: unknown; unitId?: unknown } }>("/api/public/v1/estimates/:id/quote", async (request, reply) => {
   const principal = await customer(request, reply);
   const body = request.body ?? {};
   const name = personName(body.name);
@@ -1040,15 +1113,24 @@ app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; e
   const email = emailText ? normalizeEmail(emailText) : null;
   if (email !== null && (!EMAIL_RE.test(email) || email.length > 120)) return reply.code(400).send({ error: "invalid_email", message: "Confira o e-mail ou deixe o campo em branco." });
   if (body.contactConsent !== true) return reply.code(400).send({ error: "contact_consent_required", message: "Autorize o contato da equipe para enviar o pedido." });
+  const chosenUnit = isBlank(body.unitId) ? undefined : unitFrom(body.unitId);
+  if (!isBlank(body.unitId) && !chosenUnit) return reply.code(400).send({ error: "invalid_unit", message: "Escolha uma das unidades da lista." });
   const { store } = await getServices();
-  const record = await findEstimate(store, principal, request.params.id);
+  let record = await findEstimate(store, principal, request.params.id);
   if (!await store.wasReviewed(request.params.id)) {
     return reply.code(409).send({ error: "estimate_not_reviewed", message: "Confirme a lista de itens antes de pedir a cotação." });
   }
   const limitMessage = "Muitos pedidos de cotação. Aguarde alguns minutos e tente novamente.";
   await limit(store, "quote:" + actorKey(principal), 5, 3600, limitMessage);
   await limit(store, "quote-ip:" + clientIp(request), 20, 3600, limitMessage);
-  const { quote, created } = await store.createQuote({ id: randomUUID(), tenantId: principal.tenantId, estimateId: request.params.id, name, whatsapp, email }, quoteCode);
+  // Another unit of the network (where the box is free): the estimate goes there, recalculated with its catalog.
+  let originUnitId: string | null = null;
+  if (chosenUnit && chosenUnit !== record.unitId && !await store.hasQuote(request.params.id)) {
+    if (!await store.getUnit(principal.tenantId, chosenUnit)) return reply.code(400).send({ error: "invalid_unit", message: "Escolha uma das unidades da lista." });
+    originUnitId = record.unitId;
+    record = await moveEstimateTo(store, request.params.id, record, chosenUnit, "customer");
+  }
+  const { quote, created } = await store.createQuote({ id: randomUUID(), tenantId: principal.tenantId, estimateId: request.params.id, name, whatsapp, email, originUnitId }, quoteCode);
   if (created) {
     await store.extendAssets(principal.tenantId, record.photoAssetIds, QUOTE_PHOTO_DAYS);
     // Contact data stays in the quote only (deleted on schedule); the audit keeps the code.
@@ -1072,6 +1154,7 @@ app.post<{ Params: { id: string }; Body: { name?: unknown; whatsapp?: unknown; e
   const text = quoteMessage({ code: quote.code, tenantName: displayName, customerName: quote.name, result: record.result });
   return reply.code(created ? 201 : 200).send({
     code: quote.code, status: quote.status, createdAt: quote.createdAt, photoRetentionDays: QUOTE_PHOTO_DAYS,
+    unit: unit ? publicUnit(unit) : null, recommendation: record.result.recommendation ?? null,
     tenantName: tenant ? displayName : null, whatsappUrl: whatsappNumber ? whatsappLink(whatsappNumber, text) : null,
   });
 });
@@ -1106,12 +1189,29 @@ app.get<{ Params: { id: string } }>("/api/v1/quotes/:id", async (request, reply)
   const estimate = await store.getEstimate(principal.tenantId, quote.estimateId);
   // Photos still stored (they are deleted when their retention ends).
   const photoIds = (await store.getAssets(principal.tenantId, estimate?.photoAssetIds ?? [])).map((asset) => asset.assetId);
-  return { quote, estimate: estimate?.result ?? null, photoIds, photoCount: estimate?.photoAssetIds.length ?? 0 };
+  const network = estimate ? await teamNetwork(store, principal.tenantId, estimate.unitId, quote.estimateId, estimate.analysis, estimate.result) : [];
+  return { quote, estimate: estimate?.result ?? null, photoIds, photoCount: estimate?.photoAssetIds.length ?? 0, network };
 });
 
-app.patch<{ Params: { id: string }; Body: { status?: unknown; notes?: unknown } }>("/api/v1/quotes/:id", async (request, reply) => {
+app.patch<{ Params: { id: string }; Body: { status?: unknown; notes?: unknown; unitId?: unknown } }>("/api/v1/quotes/:id", async (request, reply) => {
   const principal = await operator(request, reply);
-  const { status, notes } = request.body ?? {};
+  const { status, notes, unitId } = request.body ?? {};
+  if (unitId !== undefined) {
+    // The matriz (owners and staff of the whole company) hands a quote to another unit; it is recalculated there.
+    if (status !== undefined || notes !== undefined) return reply.code(400).send({ error: "invalid_quote_update", message: "Mude a unidade separadamente." });
+    if (principal.unitId !== null) throw new HttpError(403, "unit_move_not_allowed", "Só os donos e a equipe da matriz mudam a cotação de unidade.");
+    const { store } = await getServices();
+    const quote = await findQuote(store, principal, request.params.id);
+    const target = unitFrom(unitId);
+    if (!target || !await store.getUnit(principal.tenantId, target)) throw unitNotFound();
+    const estimate = await store.getEstimate(principal.tenantId, quote.estimateId);
+    if (!estimate) throw quoteNotFound();
+    if (target !== estimate.unitId) {
+      await moveEstimateTo(store, quote.estimateId, estimate, target, "operator");
+      await store.setQuoteOrigin(quote.id, estimate.unitId);
+    }
+    return (await store.getQuote(principal.tenantId, quote.id))!;
+  }
   if ((status === undefined && notes === undefined) || (status !== undefined && !isQuoteStatus(status)) ||
     (notes !== undefined && (typeof notes !== "string" || notes.length > 2000))) {
     return reply.code(400).send({ error: "invalid_quote_update", message: "Escolha uma situação válida; a observação pode ter até 2.000 caracteres." });
@@ -1284,13 +1384,16 @@ app.get<{ Params: { id: string }; Querystring: { v?: string } }>("/api/public/v1
 // Units (Operação → Unidades): the matriz and the filiais of a company. Each has its own catalog and
 // customer link, and may have its own WhatsApp (blank uses the company's). Owners manage them.
 const unitBody = (tenantId: string, unit: UnitRecord) => ({ ...unit, customerPath: customerPath(tenantId, unit.id) });
-type UnitInput = { name?: unknown; whatsapp?: unknown };
-function unitFields(body: UnitInput | undefined): { name: string; whatsapp: string | null } | { error: string; message: string } {
+type UnitInput = { name?: unknown; whatsapp?: unknown; address?: unknown };
+function unitFields(body: UnitInput | undefined): { name: string; whatsapp: string | null; address: string | null } | { error: string; message: string } {
   const name = personName(body?.name);
   if (name.length < 2 || name.length > 60) return { error: "invalid_unit_name", message: "Informe o nome da unidade (2 a 60 caracteres)." };
-  if (isBlank(body?.whatsapp) || (typeof body?.whatsapp === "string" && !body.whatsapp.trim())) return { name, whatsapp: null };
+  if (body?.address !== undefined && body.address !== null && typeof body.address !== "string") return { error: "invalid_address", message: "Endereço inválido." };
+  const address = personName(body?.address) || null;
+  if (address && address.length > 120) return { error: "invalid_address", message: "Use até 120 caracteres no endereço (por exemplo, rua e bairro)." };
+  if (isBlank(body?.whatsapp) || (typeof body?.whatsapp === "string" && !body.whatsapp.trim())) return { name, whatsapp: null, address };
   const whatsapp = normalizeWhatsapp(body?.whatsapp);
-  return whatsapp ? { name, whatsapp } : { error: "invalid_whatsapp", message: "Informe o WhatsApp com DDD, por exemplo (11) 98765-4321, ou deixe em branco para usar o da empresa." };
+  return whatsapp ? { name, whatsapp, address } : { error: "invalid_whatsapp", message: "Informe o WhatsApp com DDD, por exemplo (11) 98765-4321, ou deixe em branco para usar o da empresa." };
 }
 
 app.get("/api/v1/units", async (request, reply) => {

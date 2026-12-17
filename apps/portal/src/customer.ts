@@ -58,11 +58,70 @@ function showCompany(name: string, brand: Brand | undefined): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Units of a network: name and address to choose from; the session keeps the choice for the estimates.
+interface PublicUnit { id: string; name: string; kind: "matriz" | "filial"; address?: string | null }
+let units: PublicUnit[] = [];
+let company = "";
+let unitId = "";
+function setUnit(unit: PublicUnit): void {
+  unitId = unit.id;
+  const estimator = document.querySelector("space-estimator")!;
+  estimator.setAttribute("customer-unit", unit.id);
+  estimator.setAttribute("customer-unit-name", unit.name);
+  if (units.length > 1) {
+    $("#unitLineName").textContent = unit.name + (unit.address ? " · " + unit.address : "");
+    $("#unitLine").hidden = false;
+    $("#tenantName").textContent = company + " – " + unit.name;
+  }
+}
+function showUnitChoice(): void {
+  const list = $("#unitList");
+  list.replaceChildren(...units.map((unit) => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "unitopt";
+    option.setAttribute("role", "radio");
+    option.setAttribute("aria-checked", String($("#unitLine").hidden === false && unit.id === unitId));
+    const name = document.createElement("b");
+    name.textContent = unit.name;
+    option.append(name);
+    if (unit.address) {
+      const address = document.createElement("span");
+      address.textContent = unit.address;
+      option.append(address);
+    }
+    option.addEventListener("click", () => void chooseUnit(unit, option));
+    return option;
+  }));
+  $("#unitMsg").hidden = true;
+  $("#unitLine").hidden = true;
+  $("#unitChoice").hidden = false;
+  if ($("#start").hidden) return;
+  // Changing the unit later: the next estimate uses the new one.
+  $("#start").hidden = true;
+}
+async function chooseUnit(unit: PublicUnit, option: HTMLElement): Promise<void> {
+  document.querySelectorAll(".unitopt").forEach((el) => el.setAttribute("aria-checked", String(el === option)));
+  try {
+    const response = await fetch("/api/public/v1/sessions/unit", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ unitId: unit.id }) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message ?? "Não foi possível escolher a unidade.");
+    setUnit(data.unit ?? unit);
+    $("#unitChoice").hidden = true;
+    $("#start").hidden = false;
+  } catch (error) {
+    $("#unitMsg").textContent = error instanceof Error ? error.message : "Não foi possível escolher a unidade.";
+    $("#unitMsg").hidden = false;
+  }
+}
+$("#unitChange").addEventListener("click", showUnitChoice);
+
 async function start(): Promise<void> {
   const status = $("#status");
   const params = new URLSearchParams(location.search);
   let tenantId = (params.get("empresa") ?? params.get("operacao") ?? "").trim();
-  const unitId = (params.get("unidade") ?? "").trim();
+  const linkUnit = (params.get("unidade") ?? "").trim();
   // The main operation answers at plain /estimar/: show one address only.
   if (tenantId === MAIN_OPERATION) {
     tenantId = "";
@@ -73,7 +132,7 @@ async function start(): Promise<void> {
   }
   try {
     const response = await fetch("/api/public/v1/sessions", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(tenantId ? { tenantId } : {}), ...(unitId ? { unitId } : {}), ...(EMBED ? { embed: true } : {}) }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(tenantId ? { tenantId } : {}), ...(linkUnit ? { unitId: linkUnit } : {}), ...(EMBED ? { embed: true } : {}) }),
     });
     const data = await response.json().catch(() => ({}));
     if (data.error === "tenant_suspended" && data.tenant) {
@@ -96,6 +155,7 @@ async function start(): Promise<void> {
     if (!response.ok) throw new Error(data.message ?? "Não foi possível iniciar o atendimento (HTTP " + response.status + ").");
     // A filial shows its name with the company's.
     const shownName = data.unit?.kind === "filial" ? data.tenant.name + " – " + data.unit.name : data.tenant.name;
+    company = data.tenant.name;
     if (typeof data.sessionToken === "string") sessionToken = data.sessionToken;
     $("#tenantName").textContent = shownName;
     // The main operation (Boxly's own demo) keeps the Boxly header.
@@ -110,7 +170,11 @@ async function start(): Promise<void> {
       for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href="/privacidade/"]')) link.href = privacyPath;
     }
     status.hidden = true;
-    $("#start").hidden = false;
+    units = Array.isArray(data.units) ? data.units : [];
+    setUnit(data.unit);
+    // A network: one link for the company, and the customer picks the unit here (a unit's own link comes with it chosen).
+    if (units.length > 1 && !data.unitChosen) showUnitChoice();
+    else $("#start").hidden = false;
   } catch (error) {
     status.className = "callout error";
     status.textContent = error instanceof Error ? error.message : "Não foi possível iniciar o atendimento.";

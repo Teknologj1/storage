@@ -85,7 +85,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.11.0"`, depois do merge dos planos.
+- `"version":"0.12.0"`, depois do merge da escolha de unidade e da disponibilidade na rede.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -146,11 +146,17 @@ Passos:
 
 ### 3.3 Unidades (matriz e filiais)
 
-Se a empresa tiver mais de um endereço, abra **Unidades** e cadastre cada filial com nome e, se quiser, um WhatsApp próprio (em branco, vale o da empresa). Cada filial:
+Se a empresa tiver mais de um endereço, abra **Unidades** e cadastre cada filial com nome, **endereço ou bairro** (opcional, aparece para o cliente escolher) e, se quiser, um WhatsApp próprio (em branco, vale o da empresa). Cada filial:
 
 - começa com os tamanhos e preços de box da matriz, e tem o próprio catálogo e a própria contagem de boxes livres;
-- tem o próprio link para clientes (`/estimar/?empresa=...&unidade=...`), mostrado na tela Unidades;
-- tem as próprias estimativas e cotações.
+- tem as próprias estimativas e cotações;
+- tem um **link direto** (`/estimar/?empresa=...&unidade=...`), mostrado na tela Unidades, que já abre a página nela.
+
+**Um link só para a empresa.** Com mais de uma unidade, o link da empresa (o de **Link e site**) serve para todas: na página, antes das fotos, o cliente escolhe **"Em qual unidade você quer guardar?"** (nome e endereço de cada uma) e pode trocar depois. O link direto de uma unidade pula essa escolha, mas o cliente ainda pode trocar.
+
+**Disponibilidade na rede.** Depois que o cliente confere os itens, o Boxly olha as outras unidades. Se alguma tiver **livre agora** um box **menor** que o indicado na unidade escolhida (ou se a escolhida não tiver nenhum que sirva), aparece o quadro **"Também temos na rede"**, com até 3 unidades, o box e o endereço, sem preço. O cliente escolhe ali para qual unidade vai o pedido de cotação: a estimativa é recalculada com o catálogo dela, a cotação cai na equipe dela e o WhatsApp é o dela. Só entra no quadro o box com **quantidade livre preenchida** no catálogo e maior que zero: tamanhos sem controle de quantidade nunca são oferecidos em outra unidade. O Boxly não reserva nem dá baixa no box.
+
+No painel, a cotação mostra **Pedido pelo link** (quando veio de outra unidade) e **Disponibilidade na rede**: o box que comporta os itens em cada unidade, quantos estão livres e o preço. Os donos e a equipe da matriz podem **passar a cotação para outra unidade** ali mesmo; o box indicado é recalculado.
 
 Com mais de uma unidade, aparece um seletor no topo do painel. **Todas as unidades** mostra o histórico e as cotações de todas; escolhendo uma, as listas, o catálogo, o link e a tela **Estimar** passam a ser dessa unidade. A matriz não pode ser excluída, e uma filial só é excluída enquanto não tem estimativas nem pessoas.
 
@@ -165,7 +171,7 @@ Quem esquecer a senha clica em **Esqueci minha senha**, na tela de entrada, e re
 
 ### 3.5 Link e site
 
-No menu, abra **Link e site**. Com filiais, escolha a unidade no topo da tela.
+No menu, abra **Link e site**. O link, o QR Code e o código são **da empresa**: com filiais, o cliente escolhe a unidade na página (veja 3.3). Para uma pessoa de uma filial, eles já abrem na filial dela.
 
 1. **Link**: copie e use no WhatsApp, na bio do Instagram ou num botão do site.
 2. **QR Code**: toque em **Baixar QR Code** e imprima para o balcão, panfletos ou a fachada.

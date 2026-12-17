@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.11.0
+  version: 0.12.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -571,7 +571,7 @@ paths:
   /public/v1/sessions:
     post:
       summary: Abrir atendimento na página pública (/estimar/, /estimar/?empresa=<operação> e &unidade=<filial>)
-      description: Grava o cookie `boxly_cs` (HttpOnly, 24 horas). Se o navegador já tem uma sessão válida da mesma operação e unidade, ela é mantida. As estimativas da sessão usam o catálogo da unidade, e a cotação vai para o WhatsApp dela (ou o da empresa). Limite de 30 novas sessões por hora por endereço.
+      description: Grava o cookie `boxly_cs` (HttpOnly, 24 horas). Se o navegador já tem uma sessão válida da mesma operação e unidade (ou abre o link da empresa, sem unidade), ela é mantida com a unidade que já tinha. A resposta traz `units` (unidades com nome e endereço) e `unitChosen`, falso quando a empresa tem mais de uma unidade e o link não indicou nenhuma (a página pede a escolha). As estimativas da sessão usam o catálogo da unidade, e a cotação vai para o WhatsApp dela (ou o da empresa). Limite de 30 novas sessões por hora por endereço.
       security: []
       requestBody:
         required: true
@@ -581,7 +581,7 @@ paths:
               type: object
               properties:
                 tenantId: { type: string, description: "Sem ele, abre a operação principal" }
-                unitId: { type: string, description: "Filial; sem ele, a matriz" }
+                unitId: { type: string, description: "Link direto de uma unidade; sem ele, o link da empresa (a matriz até o cliente escolher)" }
                 embed:
                   type: boolean
                   description: |
@@ -593,6 +593,17 @@ paths:
         "201": { description: Sessão aberta }
         "404": { description: Operação inexistente }
         "429": { description: Muitas sessões a partir do mesmo endereço }
+  /public/v1/sessions/unit:
+    put:
+      summary: O cliente escolhe (ou troca) a unidade na página
+      description: As próximas estimativas da sessão usam o catálogo e a equipe da unidade.
+      security: [{ customerSession: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [unitId], properties: { unitId: { type: string } } } } }
+      responses:
+        "200": { description: Unidade escolhida, content: { application/json: { schema: { type: object, properties: { unit: { $ref: "#/components/schemas/PublicUnit" } } } } } }
+        "400": { description: "`invalid_unit`" }
   /public/v1/meta:
     get:
       security: []
@@ -627,7 +638,7 @@ paths:
       requestBody:
         $ref: "#/components/requestBodies/Review"
       responses:
-        "200": { description: Resultado final com box sugerido }
+        "200": { description: "Resultado final com box sugerido e `network`: até 3 outras unidades com um box menor livre (NetworkOption)" }
         "404": { description: Estimativa de outra sessão ou inexistente }
   /public/v1/estimates/{id}:
     get:
@@ -659,6 +670,7 @@ paths:
                 whatsapp: { type: string, description: "Com DDD; sem código do país, vale +55. Aceita 12 a 15 dígitos com o país." }
                 email: { type: string, format: email, maxLength: 120, description: Opcional }
                 contactConsent: { type: boolean, const: true }
+                unitId: { type: string, description: "Outra unidade da rede (do quadro `network`): a estimativa é recalculada com o catálogo dela e a cotação vai para ela. Só no primeiro pedido." }
       responses:
         "201":
           description: Pedido registrado
@@ -670,7 +682,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/QuoteReceipt" }
-        "400": { description: "`invalid_name`, `invalid_whatsapp`, `invalid_email` ou `contact_consent_required`" }
+        "400": { description: "`invalid_name`, `invalid_whatsapp`, `invalid_email`, `contact_consent_required` ou `invalid_unit`" }
         "404": { description: Estimativa de outra sessão ou inexistente }
         "409": { description: "`estimate_not_reviewed`: confirme a lista antes" }
         "429": { description: Muitos pedidos de cotação }
@@ -717,9 +729,22 @@ paths:
                   estimate: { oneOf: [{ $ref: "#/components/schemas/EstimateResult" }, { type: "null" }] }
                   photoIds: { type: array, items: { type: string, format: uuid }, description: Fotos ainda guardadas }
                   photoCount: { type: integer, description: Fotos enviadas na estimativa }
+                  network:
+                    type: array
+                    description: "Com mais de uma unidade: o box que comporta os itens em cada uma, livres e preço"
+                    items:
+                      type: object
+                      properties:
+                        unit: { $ref: "#/components/schemas/PublicUnit" }
+                        current: { type: boolean, description: Unidade desta cotação }
+                        box: { type: [object, "null"] }
+                        monthlyPrice: { type: [number, "null"] }
+                        freeCount: { type: [integer, "null"], description: "null = sem controle de quantidade" }
+                        smaller: { type: boolean, description: "Box menor que o desta cotação" }
         "404": { description: "`quote_not_found` nesta operação" }
     patch:
-      summary: Mudar a situação ou a observação
+      summary: Mudar a situação ou a observação, ou passar a cotação para outra unidade
+      description: "`unitId` vai sozinho e só para quem vê a empresa inteira (donos e equipe da matriz): a estimativa é recalculada com o catálogo da unidade."
       requestBody:
         required: true
         content:
@@ -730,6 +755,7 @@ paths:
               properties:
                 status: { $ref: "#/components/schemas/QuoteStatus" }
                 notes: { type: string, maxLength: 2000 }
+                unitId: { type: string }
       responses:
         "200":
           description: Cotação atualizada
@@ -737,7 +763,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Quote" }
         "400": { description: "`invalid_quote_update`" }
-        "404": { description: "`quote_not_found` nesta operação" }
+        "403": { description: "`unit_move_not_allowed` (pessoa de uma filial)" }
+        "404": { description: "`quote_not_found` nesta operação, ou `unit_not_found`" }
     delete:
       summary: Excluir a cotação (só donos)
       description: Apaga o pedido e os dados de contato. As fotos voltam ao prazo normal de 24 horas desde o envio; as que já passaram disso são apagadas na hora. A estimativa continua no histórico.
@@ -1011,13 +1038,15 @@ components:
         name: { type: string }
         kind: { type: string, enum: [matriz, filial] }
         whatsapp: { type: [string, "null"], description: "Só dígitos; null = usa o da empresa" }
-        customerPath: { type: string, example: "/estimar/?empresa=guarda-bem&unidade=filial-centro" }
+        address: { type: [string, "null"], description: "Endereço ou bairro, mostrado ao cliente na escolha da unidade" }
+        customerPath: { type: string, description: "Link direto (já abre na unidade)", example: "/estimar/?empresa=guarda-bem&unidade=filial-centro" }
     UnitInput:
       type: object
       required: [name]
       properties:
         name: { type: string, minLength: 2, maxLength: 60 }
         whatsapp: { type: [string, "null"] }
+        address: { type: [string, "null"], maxLength: 120 }
     DetectedItem:
       type: object
       required: [category, quantity, dimensionsM, confidence, stackable, evidence]
@@ -1147,6 +1176,8 @@ components:
         createdAt: { type: string, format: date-time }
         photoRetentionDays: { type: integer, const: 30 }
         tenantName: { type: [string, "null"] }
+        unit: { $ref: "#/components/schemas/PublicUnit" }
+        recommendation: { type: [object, "null"], description: "Box indicado na unidade da cotação" }
         whatsappUrl: { type: [string, "null"], description: "Link wa.me com a mensagem pronta; null se a operação não cadastrou WhatsApp" }
     Quote:
       type: object
@@ -1163,6 +1194,20 @@ components:
         notes: { type: string }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+        originUnitId: { type: [string, "null"], description: "Unidade do link do cliente, quando a cotação foi para outra" }
+    PublicUnit:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [matriz, filial] }
+        address: { type: [string, "null"] }
+    NetworkOption:
+      type: object
+      description: "Outra unidade com um box contado como livre que comporta os itens e é menor que o indicado (sem preço)"
+      properties:
+        unit: { $ref: "#/components/schemas/PublicUnit" }
+        box: { type: object, description: Box (medidas e nome) }
     QuoteSummary:
       allOf:
         - $ref: "#/components/schemas/Quote"
