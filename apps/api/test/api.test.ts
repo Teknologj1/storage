@@ -145,3 +145,12 @@ test("VISION_PROVIDER=anthropic without a key is reported by /readyz; /meta name
     await closeServices();
   }
 });
+
+test("cost estimate: known models, dated names and unknown ones", async () => {
+  const { visionCostUsd, visionPrice } = await import("@espaco/vision-provider/pricing.js");
+  assert.deepEqual(visionPrice("gpt-5.4-mini-2026-03-17"), [0.75, 4.5]);
+  assert.equal(visionPrice("gpt-5.4-minimal"), undefined);
+  assert.equal(visionCostUsd("claude-opus-5-5", 10_000, 2_000), 0.08);
+  assert.equal(visionCostUsd("modelo-novo", 10_000, 2_000), null);
+  assert.equal(visionCostUsd("claude-haiku-5-5", undefined, 10), null);
+});

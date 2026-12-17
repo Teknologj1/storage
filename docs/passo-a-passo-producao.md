@@ -32,12 +32,13 @@ O modelo padrão é o `gpt-5.4-mini`. Para usar outro, cadastre `OPENAI_VISION_M
 
 ### Anthropic / Claude (opcional, para a comparação)
 
-Só é preciso se for comparar as duas IAs (passo 5).
+Só é preciso para comparar as duas IAs (tela **Comparar IA**, passo 3.9, ou o script do passo 5).
 
 1. Entre em `platform.claude.com`.
 2. **Chave** (*API keys* → *Create key*): informe nome, validade e escopo. A chave aparece uma vez.
 3. **Crédito** (*Billing*): adicione crédito.
 4. **Limite** (*Spend limits* → *Monthly spend limit* → *Set limit*): ao atingir o limite, a API passa a recusar pedidos até você aumentá-lo.
+5. Na Vercel, cadastre a chave em `ANTHROPIC_API_KEY` (passo 2.1) e refaça o deploy. **Não troque** o `VISION_PROVIDER`: o site dos clientes continua na OpenAI, e o Claude fica disponível só na comparação.
 
 ---
 
@@ -85,7 +86,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.12.0"`, depois do merge da escolha de unidade e da disponibilidade na rede.
+- `"version":"0.13.0"`, depois do merge da tela Comparar IA.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -235,6 +236,22 @@ O que acontece com o vencimento (horário de Brasília):
 | Pagamento registrado em **Pagamento recebido** | Tudo volta na hora. O dono clica em **Já paguei, verificar** ou recarrega a página. |
 
 Sem vencimento preenchido, a empresa não é cobrada nem bloqueada (é o caso da sua própria operação). A franquia de estimativas só bloqueia nos planos com essa opção ligada (veja 3.7); nos demais, o excedente aparece em vermelho na lista para você cobrar o extra.
+
+### 3.9 Comparar IA (administração da Boxly)
+
+Menu **Boxly → Comparar IA**, só para quem está em `PLATFORM_ADMIN_EMAILS` (ou `OWNER_EMAILS`). Serve para escolher a IA com as suas próprias fotos, sem mexer no site dos clientes.
+
+1. Cadastre as duas chaves na Vercel: `OPENAI_API_KEY` (já usada) e `ANTHROPIC_API_KEY` (passo 1). Uma IA sem chave aparece como "(sem chave)".
+2. Escolha de 1 a 8 fotos, as mesmas que um cliente mandaria.
+3. Escolha a **IA 1** e a **IA 2**, por exemplo `gpt-5.4-mini` e `claude-opus-5-5`. Também dá para comparar dois modelos do Claude (`claude-sonnet-5-5`, mais barato; `claude-haiku-5-5`, o mais barato).
+4. Se souber, informe o **Box certo** (do catálogo da unidade escolhida no topo do painel). Cada IA ganha ✓ ou ✗.
+5. Clique em **Comparar**. As duas analisam ao mesmo tempo; cada resposta leva de alguns segundos a cerca de 1 minuto.
+
+O que aparece, lado a lado: o box sugerido, o volume, a área de piso, cada item com quantidade e medidas, o tempo, os tokens e o **custo estimado** da análise (com a conta para mil análises). Itens marcados **só nesta** não apareceram na outra IA: confira nas fotos quem acertou. Para testar outro modelo com as mesmas fotos, troque a IA e clique em **Comparar** de novo; as fotos não são enviadas outra vez.
+
+- Nada vira estimativa, não conta no plano de nenhuma empresa e as fotos são apagadas em 24 horas.
+- O custo é uma estimativa pelos tokens e pela tabela de preços (`packages/vision-provider/src/pricing.ts`). A cobrança real fica no painel de cada provedor.
+- Para trocar a IA do site depois da escolha: `VISION_PROVIDER=anthropic` (e, se quiser outro modelo, `ANTHROPIC_VISION_MODEL`) na Vercel, e refaça o deploy.
 
 ## 4. Teste completo pelo celular
 

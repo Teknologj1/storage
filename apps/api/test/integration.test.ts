@@ -1104,3 +1104,53 @@ test("inside another company's site the customer session goes in a header, not i
   assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${created.json().estimateId}`, headers: { "x-customer-session": token } })).statusCode, 200);
   assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${created.json().estimateId}`, headers: { "x-customer-session": "x".repeat(43) } })).statusCode, 401);
 });
+
+test("comparar IA: the platform admin runs the same photos on each provider; nothing becomes an estimate", { skip }, async () => {
+  await db.query("DELETE FROM rate_limits");
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  try {
+    const admin = cookiesOf(await login(OWNER, PASSWORD, "10.0.14.1"));
+    const owner = cookiesOf(await login(REDE_OWNER, "Senha-forte-123", "10.0.14.2"));
+    const compare = (payload: object, cookie = admin) => app.inject({ method: "POST", url: "/api/v1/admin/vision-compare", headers: jsonHeaders(cookie), payload });
+
+    assert.equal((await app.inject({ method: "GET", url: "/api/v1/admin/vision-compare", headers: { cookie: owner } })).json().error, "platform_admin_required");
+    const options = (await app.inject({ method: "GET", url: "/api/v1/admin/vision-compare", headers: { cookie: admin } })).json();
+    assert.deepEqual(options.providers.map((p: { id: string }) => p.id), ["openai", "anthropic", "demo"]);
+    const claude = options.providers.find((p: { id: string }) => p.id === "anthropic");
+    assert.equal(claude.configured, false);
+    assert.deepEqual(claude.models.map((m: { id: string }) => m.id), ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+    assert.deepEqual(claude.models[0].price, [4, 20]);
+    assert.deepEqual(options.providers[0].models[0], { id: "gpt-5.4-mini", price: [0.75, 4.5] });
+
+    const photos = [];
+    for (const bytes of [PNG_A, PNG_B]) {
+      const { headers, payload } = multipart(bytes);
+      const upload = await app.inject({ method: "POST", url: "/api/v1/uploads", headers: { ...headers, cookie: admin }, payload });
+      assert.equal(upload.statusCode, 201, upload.body);
+      photos.push({ assetId: upload.json().assetId, sha256: upload.json().sha256 });
+    }
+    const before = (await db.query("SELECT count(*)::int AS n FROM estimates")).rows[0].n;
+    const run = await compare({ provider: "demo", photos });
+    assert.equal(run.statusCode, 200, run.body);
+    const body = run.json();
+    assert.equal(body.provider, "demo");
+    assert.equal(body.items.length, 4);
+    assert.ok(body.totalVolumeM3 > 0 && body.floorAreaM2 > 0);
+    assert.equal(body.unit.id, "matriz");
+    assert.equal(typeof body.durationMs, "number");
+    assert.equal(body.costUsd, null);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM estimates")).rows[0].n, before);
+
+    assert.equal((await compare({ provider: "demo", photos }, owner)).json().error, "platform_admin_required");
+    const missing = await compare({ provider: "anthropic", model: "claude-haiku-5-5", photos });
+    assert.equal(missing.statusCode, 409);
+    assert.equal(missing.json().error, "anthropic_key_missing");
+    assert.equal((await compare({ provider: "gemini", photos })).json().error, "invalid_provider");
+    assert.equal((await compare({ provider: "demo", model: "Modelo X", photos })).json().error, "invalid_model");
+    assert.equal((await compare({ provider: "demo", photos: [] })).json().error, "invalid_photos");
+    assert.equal((await compare({ provider: "demo", photos: [{ ...photos[0], sha256: "0".repeat(64) }] })).json().error, "invalid_photo_reference");
+  } finally {
+    if (savedKey !== undefined) process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+});

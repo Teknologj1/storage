@@ -60,7 +60,14 @@ OPENAI_API_KEY=... ANTHROPIC_API_KEY=... pnpm avaliar-visao
 - `pnpm avaliar-visao outra-pasta` usa outra pasta de casos.
 - `--provedores anthropic` (ou `openai`) roda um só provedor.
 - `OPENAI_VISION_MODEL` e `ANTHROPIC_VISION_MODEL` escolhem os modelos, como na API.
-- Custo: o preço do `claude-opus-5-5` já está no script. Para outros modelos, informe o preço em US$ por milhão de tokens, entrada/saída, por exemplo `PRECO_OPENAI=0.4/1.6`.
+- Custo: o script já sabe o preço destes modelos (US$ por milhão de tokens, entrada/saída, conferidos em dezembro de 2026):
+  - `gpt-5.4-mini`: 0,75 / 4,50
+  - `claude-opus-5-5`: 4 / 20
+  - `claude-sonnet-5-5`: 2 / 10
+  - `claude-haiku-5-5`: 0,10 / 0,50
+
+  Para outro modelo, ou se o preço mudar, informe entrada/saída, por exemplo `PRECO_OPENAI=0.75/4.5`. A tabela fica em `packages/vision-provider/src/pricing.ts`.
+- Sem montar pastas de casos, dá para comparar pela tela **Comparar IA** do painel (seção Boxly): veja abaixo.
 
 O resultado vai para `eval/relatorio-<data>.md`, com os dados brutos em `eval/resultado-<data>.json`.
 

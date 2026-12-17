@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./openai.js": "./src/openai.ts",
     "./anthropic.js": "./src/anthropic.ts",
-    "./prompt.js": "./src/prompt.ts"
+    "./prompt.js": "./src/prompt.ts",
+    "./pricing.js": "./src/pricing.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

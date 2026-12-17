@@ -17,14 +17,13 @@ import type { VisionAnalysisProvider } from "@espaco/vision-provider";
 import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco/vision-provider/anthropic.js";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
 import { PROMPT_VERSION } from "@espaco/vision-provider/prompt.js";
+import { visionPrice } from "@espaco/vision-provider/pricing.js";
 import { DEMO_BOXES } from "../src/demo-catalog.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const IMAGE_TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
 /** The site sends photos up to 3 MB as they are and reduces bigger ones to 2048 px; do the same before running. */
 const MAX_PHOTO_BYTES = 3 * 1024 * 1024;
-/** US$ per million tokens (input, output). Others: PRECO_OPENAI=entrada/saida or PRECO_ANTHROPIC=entrada/saida. */
-const KNOWN_PRICES: Record<string, [number, number]> = { "claude-opus-5-5": [4, 20] };
 
 interface CaseItem { nome: string; qtd?: number; a?: number; l?: number; p?: number; empilha?: boolean; emPe?: boolean }
 interface CaseFile { descricao?: string; boxCerto?: string; itens: CaseItem[] }
@@ -77,7 +76,8 @@ function price(provider: string, model: string): [number, number] | undefined {
     if (Number.isFinite(input) && Number.isFinite(output)) return [input!, output!];
     fail("PRECO_" + provider.toUpperCase() + ' deve ser "entrada/saida" em US$ por milhão de tokens, por exemplo 4/20.');
   }
-  return KNOWN_PRICES[model];
+  // Known models: packages/vision-provider/src/pricing.ts. Others: PRECO_OPENAI=entrada/saida or PRECO_ANTHROPIC=entrada/saida.
+  return visionPrice(model);
 }
 
 /** Reference list: measures from inventario.json, or the typical size of a known item when a measure is missing. */

@@ -2,10 +2,11 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import { randomBytes, randomUUID } from "node:crypto";
-import { ALGORITHM_VERSION, boxFloorAreaM2, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
+import { ALGORITHM_VERSION, boxFloorAreaM2, recommendBox, type DetectedItem, type EstimateRequest, type EstimateResult, type PhotoAsset, type StorageBox, type VisionAnalysis } from "@espaco/estimation";
 import { DemoVisionProvider, type VisionAnalysisProvider } from "@espaco/vision-provider";
 import { OpenAIVisionProvider } from "@espaco/vision-provider/openai.js";
 import { AnthropicVisionProvider, DEFAULT_ANTHROPIC_VISION_MODEL } from "@espaco/vision-provider/anthropic.js";
+import { visionCostUsd, visionPrice } from "@espaco/vision-provider/pricing.js";
 import type { AuditEvent, AuditEventType } from "@espaco/audit";
 import { COOKIE, EMAIL_RE, HttpError, LocalAuthProvider, MIN_PASSWORD_LENGTH, SupabaseAuthProvider, jwtSecondsLeft, normalizeEmail, parseCookies, serializeCookie, sha256, temporaryPassword, type AuthAdmin, type AuthProvider, type AuthSession, type AuthUser } from "./auth.js";
 import { DEMO_BOXES } from "./demo-catalog.js";
@@ -17,7 +18,7 @@ import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappL
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.12.0";
+export const API_VERSION = "0.13.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -1631,6 +1632,121 @@ app.patch<{ Params: { id: string }; Body: PlanBody }>("/api/v1/admin/plans/:id",
   await store.updatePlan(stored.id, fields);
   return plansBody(store);
 });
+
+// ---------------------------------------------------------------------------
+// Comparar IA (Boxly menu): the same photos analysed by OpenAI and by Claude, side by side, to choose the provider.
+// Nothing is stored as an estimate and plans are not counted; the photos are the admin's uploads (24 h).
+const COMPARE_PROVIDERS = ["openai", "anthropic"] as const;
+type CompareProvider = (typeof COMPARE_PROVIDERS)[number] | "demo";
+const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,59}$/;
+const COMPARE_MODELS: Record<(typeof COMPARE_PROVIDERS)[number], string[]> = {
+  openai: ["gpt-5.4-mini"],
+  anthropic: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+};
+function compareKey(provider: CompareProvider): string | undefined {
+  if (provider === "openai") return readEnv(ENV.openaiKey);
+  if (provider === "anthropic") return readEnv(ENV.anthropicKey);
+  return undefined;
+}
+function compareDefaultModel(provider: CompareProvider): string {
+  if (provider === "openai") return readEnv(ENV.openaiModel) ?? "gpt-5.4-mini";
+  if (provider === "anthropic") return readEnv(ENV.anthropicModel) ?? DEFAULT_ANTHROPIC_VISION_MODEL;
+  return "fixture-v1";
+}
+/** The demo fixture is offered only while the site itself runs on it (local development and tests). */
+const compareProviders = (): CompareProvider[] => visionMode() === "demo" ? [...COMPARE_PROVIDERS, "demo"] : [...COMPARE_PROVIDERS];
+
+app.get("/api/v1/admin/vision-compare", async (request, reply) => {
+  await platformAdmin(request, reply);
+  return {
+    active: { provider: visionMode(), model: visionMode() === "demo" ? "fixture-v1" : compareDefaultModel(visionMode() as CompareProvider) },
+    providers: compareProviders().map((id) => {
+      const defaultModel = compareDefaultModel(id);
+      const models = id === "demo" ? [defaultModel] : [...new Set([defaultModel, ...COMPARE_MODELS[id]])];
+      return {
+        id, configured: id === "demo" || Boolean(compareKey(id)), defaultModel,
+        models: models.map((model) => ({ id: model, price: visionPrice(model) ?? null })),
+      };
+    }),
+  };
+});
+
+app.post<{ Body: { provider?: unknown; model?: unknown; photos?: unknown; unitId?: unknown } }>("/api/v1/admin/vision-compare", async (request, reply) => {
+  const principal = await platformAdmin(request, reply);
+  const body = request.body ?? {};
+  const provider = compareProviders().find((id) => id === body.provider);
+  if (!provider) return reply.code(400).send({ error: "invalid_provider", message: "Escolha OpenAI ou Claude." });
+  const model = isBlank(body.model) ? compareDefaultModel(provider) : body.model;
+  if (typeof model !== "string" || !MODEL_RE.test(model)) return reply.code(400).send({ error: "invalid_model", message: "Nome de modelo inválido." });
+  const photos = body.photos as { assetId?: unknown; sha256?: unknown }[] | undefined;
+  if (!Array.isArray(photos) || photos.length < 1 || photos.length > 8 ||
+    photos.some((photo) => typeof photo?.assetId !== "string" || typeof photo?.sha256 !== "string")) {
+    return reply.code(400).send({ error: "invalid_photos", message: "Envie de uma a oito fotos." });
+  }
+  const key = compareKey(provider);
+  if (provider !== "demo" && !key) {
+    return reply.code(409).send({
+      error: provider + "_key_missing",
+      message: provider === "openai"
+        ? "Cadastre OPENAI_API_KEY na Vercel (serviço da API) para testar a OpenAI."
+        : "Cadastre ANTHROPIC_API_KEY na Vercel (serviço da API) para testar o Claude.",
+    });
+  }
+  const { store, images } = await getServices();
+  await limit(store, "compare:" + actorKey(principal), 120, 3600, "Limite de comparações atingido. Aguarde e tente novamente.");
+  const tenantId = principal.tenantId;
+  const assets = await Promise.all(photos.map((photo) => store.getAsset(tenantId, photo.assetId as string)));
+  if (assets.some((asset, index) => !asset || asset.sha256 !== photos[index]!.sha256)) {
+    return reply.code(400).send({ error: "invalid_photo_reference", message: "Uma ou mais fotos expiraram. Envie as fotos de novo." });
+  }
+  const unit = await operatorUnit(store, principal, body.unitId);
+  const readPhoto = async (owner: string, assetId: string) => {
+    const asset = await store.getAsset(owner, assetId);
+    if (!asset) throw new Error("photo_asset_not_found");
+    return images.read(asset);
+  };
+  const vision: VisionAnalysisProvider = provider === "openai"
+    ? new OpenAIVisionProvider(key!, model, readPhoto)
+    : provider === "anthropic" ? new AnthropicVisionProvider(key!, model, readPhoto) : new DemoVisionProvider();
+  const startedAt = Date.now();
+  let analysis: VisionAnalysis;
+  try {
+    const assetsSent: PhotoAsset[] = photos.map((photo) => ({ assetId: photo.assetId as string, sha256: photo.sha256 as string, view: "unknown" }));
+    analysis = await vision.analyze({ tenantId, photos: assetsSent });
+  } catch (error) {
+    const code = error instanceof Error ? error.message.slice(0, 80) : "unknown";
+    request.log.warn({ err: error, provider, model }, "vision compare failed");
+    return reply.code(502).send({
+      error: "analysis_failed", provider, model, durationMs: Date.now() - startedAt, detail: code,
+      message: compareFailure(code),
+    });
+  }
+  const durationMs = Date.now() - startedAt;
+  const boxes = await store.getBoxes(tenantId, unit.id);
+  const result = recommendBox("compare-" + randomUUID(), analysis, boxes);
+  const inputTokens = analysis.usage?.inputTokens;
+  const outputTokens = analysis.usage?.outputTokens;
+  return {
+    provider, model: analysis.model, requestedModel: model, promptVersion: analysis.promptVersion, durationMs,
+    inputTokens: inputTokens ?? null, outputTokens: outputTokens ?? null,
+    costUsd: visionCostUsd(analysis.model, inputTokens, outputTokens) ?? visionCostUsd(model, inputTokens, outputTokens),
+    confidence: analysis.confidence, warnings: analysis.warnings, items: analysis.items,
+    totalVolumeM3: result.totalVolumeM3, floorAreaM2: result.estimatedFloorAreaM2,
+    unit: { id: unit.id, name: unit.name },
+    box: result.recommendation ? { id: result.recommendation.box.id, label: result.recommendation.box.label, areaM2: boxFloorAreaM2(result.recommendation.box) } : null,
+    status: result.status,
+  };
+});
+
+/** A readable reason for a failed comparison run. */
+function compareFailure(code: string): string {
+  if (code === "vision_provider_timeout") return "O provedor demorou demais para responder. Tente com menos fotos ou de novo em instantes.";
+  if (code === "vision_provider_http_401" || code === "vision_provider_http_403") return "A chave do provedor foi recusada. Confira a chave cadastrada na Vercel.";
+  if (code === "vision_provider_http_404" || code === "vision_provider_http_400") return "O provedor recusou o pedido. Confira o nome do modelo.";
+  if (code === "vision_provider_http_429") return "O provedor limitou o uso (créditos ou limite por minuto). Confira o painel do provedor.";
+  if (code === "vision_provider_refusal") return "O modelo recusou analisar estas fotos.";
+  return "Não foi possível analisar as fotos com este provedor (" + code + ").";
+}
 
 // The company's own plan and use (Operação → Seu plano; the warning in Visão geral).
 app.get("/api/v1/plan", async (request, reply) => {
