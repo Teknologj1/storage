@@ -70,7 +70,7 @@ export interface TeamMember { email: string; role: Membership["role"]; unitId: s
 export interface EstimateRecord { tenantId: string; unitId: string; customerSessionId: string | null; analysis: VisionAnalysis; result: EstimateResult; photoAssetIds: string[] }
 /** The main unit of every company; it always exists and cannot be deleted. */
 export const MAIN_UNIT = "matriz";
-export interface UnitRecord { id: string; name: string; kind: "matriz" | "filial"; whatsapp: string | null }
+export interface UnitRecord { id: string; name: string; kind: "matriz" | "filial"; whatsapp: string | null; address: string | null }
 /** A company as the platform admin sees it. */
 export interface TenantOverview {
   id: string; name: string; createdAt: string; owners: string[]; members: number; units: number; estimates30d: number; quotes30d: number;
@@ -100,6 +100,8 @@ export type QuoteStatus = typeof QUOTE_STATUSES[number];
 export interface QuoteRecord {
   id: string; tenantId: string; unitId: string; estimateId: string; code: string; name: string; whatsapp: string; email: string | null;
   status: QuoteStatus; notes: string; createdAt: string; updatedAt: string;
+  /** The unit of the customer's link, when the quote went to another unit. */
+  originUnitId: string | null;
 }
 /** An estimate in the team's history: made by the customer (public page) or by the team, and its quote request. */
 export interface EstimateListItem extends EstimateResult {
@@ -112,11 +114,12 @@ export interface QuoteSummary extends QuoteRecord {
   boxLabel: string | null; totalVolumeM3: number; estimatedFloorAreaM2: number; estimateStatus: EstimateResult["status"];
 }
 // The unit comes from the estimate, so a quote always follows the unit where it was estimated.
-const QUOTE_COLUMNS = "q.id,q.tenant_id,q.estimate_id,q.code,q.name,q.whatsapp,q.email,q.status,q.notes,q.created_at,q.updated_at,"
+const QUOTE_COLUMNS = "q.id,q.tenant_id,q.estimate_id,q.code,q.name,q.whatsapp,q.email,q.status,q.notes,q.created_at,q.updated_at,q.origin_unit_id,"
   + "(SELECT e2.unit_id FROM estimates e2 WHERE e2.id=q.estimate_id) AS unit_id";
 const toQuote = (row: Record<string, any>): QuoteRecord => ({
   id: row.id, tenantId: row.tenant_id, unitId: row.unit_id ?? MAIN_UNIT, estimateId: row.estimate_id, code: row.code, name: row.name, whatsapp: row.whatsapp,
   email: row.email ?? null, status: row.status, notes: row.notes, createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
+  originUnitId: row.origin_unit_id ?? null,
 });
 const ASSET_COLUMNS = "id,tenant_id,sha256,mime_type,byte_size,storage_path,customer_session_id";
 const toAsset = (row: Record<string, any>): ImageAssetRecord => ({
@@ -276,11 +279,11 @@ export class PostgresStore implements AuditRepository {
   }
   async listUnits(tenantId: string): Promise<UnitRecord[]> {
     await this.ensureMainUnit(tenantId);
-    const r = await this.pool.query("SELECT id, name, kind, whatsapp FROM tenant_units WHERE tenant_id=$1 ORDER BY kind DESC, created_at, name", [tenantId]);
+    const r = await this.pool.query("SELECT id, name, kind, whatsapp, address FROM tenant_units WHERE tenant_id=$1 ORDER BY kind DESC, created_at, name", [tenantId]);
     return r.rows.map(toUnit);
   }
   async getUnit(tenantId: string, unitId: string): Promise<UnitRecord | undefined> {
-    const query = () => this.pool.query("SELECT id, name, kind, whatsapp FROM tenant_units WHERE tenant_id=$1 AND id=$2", [tenantId, unitId]);
+    const query = () => this.pool.query("SELECT id, name, kind, whatsapp, address FROM tenant_units WHERE tenant_id=$1 AND id=$2", [tenantId, unitId]);
     let r = await query();
     if (!r.rows[0] && unitId === MAIN_UNIT) {
       await this.ensureMainUnit(tenantId);
@@ -290,11 +293,11 @@ export class PostgresStore implements AuditRepository {
   }
   /** False when the company already has a unit with this ID. */
   async createUnit(tenantId: string, unit: Omit<UnitRecord, "kind">): Promise<boolean> {
-    const r = await this.pool.query("INSERT INTO tenant_units(tenant_id,id,name,kind,whatsapp) VALUES($1,$2,$3,'filial',$4) ON CONFLICT DO NOTHING", [tenantId, unit.id, unit.name, unit.whatsapp]);
+    const r = await this.pool.query("INSERT INTO tenant_units(tenant_id,id,name,kind,whatsapp,address) VALUES($1,$2,$3,'filial',$4,$5) ON CONFLICT DO NOTHING", [tenantId, unit.id, unit.name, unit.whatsapp, unit.address]);
     return (r.rowCount ?? 0) > 0;
   }
-  async updateUnit(tenantId: string, unitId: string, changes: { name: string; whatsapp: string | null }): Promise<void> {
-    await this.pool.query("UPDATE tenant_units SET name=$3, whatsapp=$4 WHERE tenant_id=$1 AND id=$2", [tenantId, unitId, changes.name, changes.whatsapp]);
+  async updateUnit(tenantId: string, unitId: string, changes: { name: string; whatsapp: string | null; address: string | null }): Promise<void> {
+    await this.pool.query("UPDATE tenant_units SET name=$3, whatsapp=$4, address=$5 WHERE tenant_id=$1 AND id=$2", [tenantId, unitId, changes.name, changes.whatsapp, changes.address]);
   }
   /** What still uses a unit: it can only be deleted when nothing does. */
   async unitUsage(tenantId: string, unitId: string): Promise<{ estimates: number; members: number }> {
@@ -424,6 +427,10 @@ export class PostgresStore implements AuditRepository {
   async createCustomerSession(input: { id: string; tenantId: string; unitId: string; tokenHash: string; expiresAt: Date }): Promise<void> {
     await this.pool.query("INSERT INTO customer_sessions(id,tenant_id,unit_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5)", [input.id, input.tenantId, input.unitId, input.tokenHash, input.expiresAt]);
   }
+  /** The customer picked another unit on the page: estimates made from now on belong to it. */
+  async setCustomerSessionUnit(sessionId: string, unitId: string): Promise<void> {
+    await this.pool.query("UPDATE customer_sessions SET unit_id=$2 WHERE id=$1", [sessionId, unitId]);
+  }
   async getCustomerSession(tokenHash: string): Promise<{ sessionId: string; tenantId: string; unitId: string; expiresAt: string; blocked: boolean } | undefined> {
     const r = await this.pool.query(
       `SELECT s.id, s.tenant_id, s.unit_id, s.expires_at, ${billingColumns("t")} FROM customer_sessions s JOIN tenants t ON t.id=s.tenant_id
@@ -522,6 +529,16 @@ export class PostgresStore implements AuditRepository {
       [estimateId, result.status, JSON.stringify(analysis), JSON.stringify(result)],
     );
   }
+  /** The estimate (and its quote) goes to another unit, recalculated with that unit's catalog. */
+  async moveEstimate(estimateId: string, unitId: string, result: EstimateResult): Promise<void> {
+    await this.pool.query("UPDATE estimates SET unit_id=$2, status=$3, result=$4::jsonb WHERE id=$1", [estimateId, unitId, result.status, JSON.stringify(result)]);
+  }
+  async hasQuote(estimateId: string): Promise<boolean> {
+    return ((await this.pool.query("SELECT 1 FROM quote_requests WHERE estimate_id=$1", [estimateId])).rowCount ?? 0) > 0;
+  }
+  async setQuoteOrigin(quoteId: string, unitId: string | null): Promise<void> {
+    await this.pool.query("UPDATE quote_requests SET origin_unit_id=COALESCE(origin_unit_id, $2), updated_at=now() WHERE id=$1", [quoteId, unitId]);
+  }
   /** Only returns the estimate when it belongs to the tenant. */
   async getEstimate(tenantId: string, estimateId: string): Promise<EstimateRecord | undefined> {
     const r = await this.pool.query("SELECT tenant_id,unit_id,customer_session_id,analysis,result,photo_asset_ids FROM estimates WHERE id=$1 AND tenant_id=$2", [estimateId, tenantId]);
@@ -547,13 +564,13 @@ export class PostgresStore implements AuditRepository {
 
   // Quote requests
   /** Creates the request, or returns the one already made for this estimate. Codes are unique per operation. */
-  async createQuote(input: { id: string; tenantId: string; estimateId: string; name: string; whatsapp: string; email: string | null }, newCode: () => string): Promise<{ quote: QuoteRecord; created: boolean }> {
+  async createQuote(input: { id: string; tenantId: string; estimateId: string; name: string; whatsapp: string; email: string | null; originUnitId?: string | null }, newCode: () => string): Promise<{ quote: QuoteRecord; created: boolean }> {
     for (let attempt = 0; attempt < 8; attempt++) {
       try {
         const r = await this.pool.query(
-          `INSERT INTO quote_requests AS q (id,tenant_id,estimate_id,code,name,whatsapp,email) VALUES($1,$2,$3,$4,$5,$6,$7)
+          `INSERT INTO quote_requests AS q (id,tenant_id,estimate_id,code,name,whatsapp,email,origin_unit_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
            ON CONFLICT (estimate_id) DO NOTHING RETURNING ${QUOTE_COLUMNS}`,
-          [input.id, input.tenantId, input.estimateId, newCode(), input.name, input.whatsapp, input.email],
+          [input.id, input.tenantId, input.estimateId, newCode(), input.name, input.whatsapp, input.email, input.originUnitId ?? null],
         );
         if (r.rows[0]) return { quote: toQuote(r.rows[0]), created: true };
         const existing = await this.pool.query(`SELECT ${QUOTE_COLUMNS} FROM quote_requests q WHERE q.tenant_id=$1 AND q.estimate_id=$2`, [input.tenantId, input.estimateId]);
@@ -656,7 +673,7 @@ export class PostgresStore implements AuditRepository {
   }
 }
 
-const toUnit = (row: Record<string, any>): UnitRecord => ({ id: row.id, name: row.name, kind: row.kind, whatsapp: row.whatsapp ?? null });
+const toUnit = (row: Record<string, any>): UnitRecord => ({ id: row.id, name: row.name, kind: row.kind, whatsapp: row.whatsapp ?? null, address: row.address ?? null });
 function toMember(row: { email: string; role: Membership["role"]; unit_id: string | null; user_id: string | null; created_at: Date }): TeamMember {
   return { email: row.email, role: row.role, unitId: row.role === "owner" ? null : row.unit_id ?? null, userId: row.user_id ?? undefined, createdAt: new Date(row.created_at).toISOString() };
 }

@@ -173,6 +173,8 @@ class SpaceEstimatorElement extends HTMLElement {
       '.secondary{border:1px solid var(--brand-text,#185c46);border-radius:8px;padding:9px 13px;background:#fff;color:var(--brand-text,#185c46);font-weight:700;cursor:pointer}.secondary:hover{background:var(--brand-soft,#edf5ee)}.addrow{display:block;width:100%;margin:8px 0 2px;border-style:dashed}' +
       '.failbox{margin:12px 0;padding:14px;border-radius:12px;background:#fff6e9;border:1px solid #f0dcc0;color:#76542e}.failbox strong{display:block;font-size:15px;margin-bottom:4px}.failbox .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}' +
       '.formerror{margin:8px 0;padding:8px 10px;border-radius:8px;background:#fff1e8;color:#76542e;font-size:13px;font-weight:700}' +
+      '.network{margin:14px 0;padding:14px;border:1px solid var(--brand,#185c46);border-radius:12px;background:#fff}.network h3{margin:0 0 2px;font-size:16px}.netlist{display:grid;gap:8px;margin-top:10px}' +
+      '.netopt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid #d5e2d9;border-radius:10px;cursor:pointer}.netopt:has(input:checked){border-color:var(--brand,#185c46);background:var(--brand-soft,#edf5ee)}.netopt input{margin-top:3px;accent-color:var(--brand,#185c46)}.netopt b{display:block;font-size:14px}.netopt small{color:#65736d;font-size:12.5px}' +
       '.quote{margin:14px 0;padding:14px;border:1px solid #d5e2d9;border-radius:12px;background:#fff}.quote h3{margin:0 0 2px;font-size:16px}.field{display:block;margin:10px 0 0;font-weight:700;font-size:13px}.field small{font-weight:400;color:#65736d}' +
       '.field input{display:block;width:100%;margin-top:4px;padding:10px;border:1px solid #c9d6cd;border-radius:8px;font:inherit;font-size:15px;font-weight:400;background:#fff}.field input:focus{outline:2px solid var(--brand-text,#185c46);outline-offset:1px;border-color:var(--brand-text,#185c46)}.field input[aria-invalid=true]{border-color:#c9874a;background:#fff6e9}' +
       '.privacylink{color:var(--brand-text,#185c46);font-weight:700;white-space:nowrap}.quote .consentline{margin:12px 0 8px;font-size:12.5px;color:#3d4a45}.quote.done{background:var(--brand-soft,#edf5ee);border-color:#cfe0d4}.qcode{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 8px}.qcode b{font:800 26px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;color:var(--brand-text,#185c46)}' +
@@ -579,13 +581,61 @@ class SpaceEstimatorElement extends HTMLElement {
       note.textContent = warning;
       result.append(note);
     }
-    // Public page: the customer can ask for a quote (<space-estimator quote-request>).
-    if (this.hasAttribute("quote-request")) result.append(this.quoteForm(finalData));
+    // Public page: the customer can ask for a quote (<space-estimator quote-request>), here or in another unit of the network.
+    if (this.hasAttribute("quote-request")) {
+      const network = this.networkChoice(finalData);
+      if (network) result.append(network);
+      result.append(this.quoteForm(finalData, network));
+    }
     this.dispatchEvent(new CustomEvent("space-estimate-created", { detail: finalData, bubbles: true, composed: true }));
   }
 
+  /**
+   * A network with a smaller box free in another unit (or none that fits here): the units to choose from for the quote.
+   * The box shown for each unit is the one that holds the items there; prices are never shown here.
+   */
+  private networkChoice(finalData: any): HTMLElement | null {
+    const others: any[] = finalData.network ?? [];
+    if (!others.length) return null;
+    const here = this.getAttribute("customer-unit") ?? "";
+    const section = document.createElement("section");
+    section.className = "network";
+    const title = document.createElement("h3");
+    title.textContent = finalData.recommendation ? "Também temos na rede" : "Temos box livre em outra unidade";
+    const intro = document.createElement("div");
+    intro.className = "muted";
+    intro.textContent = finalData.recommendation
+      ? "Nestas unidades há um box menor livre agora, que também comporta os seus itens. Escolha onde quer guardar:"
+      : "Nesta unidade nenhum box livre comporta todos os itens, mas nestas há. Escolha onde quer guardar:";
+    const list = document.createElement("div");
+    list.className = "netlist";
+    list.setAttribute("role", "radiogroup");
+    const option = (unitId: string, name: string, address: string | null | undefined, box: any, checked: boolean, note: string) => {
+      const label = document.createElement("label");
+      label.className = "netopt";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "quoteunit";
+      input.value = unitId;
+      input.checked = checked;
+      const text = document.createElement("span");
+      const strong = document.createElement("b");
+      strong.textContent = name + (note ? " " + note : "");
+      const detail = document.createElement("small");
+      detail.textContent = [box ? box.label + " · " + formatNumber(boxFloorAreaM2(box), 1) + " m²" : "Sem box livre que comporte", address].filter(Boolean).join(" · ");
+      text.append(strong, detail);
+      label.append(input, text);
+      return label;
+    };
+    const herePick = Boolean(finalData.recommendation);
+    if (here) list.append(option(here, this.getAttribute("customer-unit-name") ?? "Esta unidade", null, finalData.recommendation?.box, herePick, "(a escolhida)"));
+    others.forEach((o, i) => list.append(option(o.unit.id, o.unit.name, o.unit.address, o.box, !herePick && i === 0, "")));
+    section.append(title, intro, list);
+    return section;
+  }
+
   /** Name and WhatsApp (e-mail optional) for the team to send the quote; then the code and the operation's WhatsApp. */
-  private quoteForm(finalData: any): HTMLElement {
+  private quoteForm(finalData: any, network: HTMLElement | null = null): HTMLElement {
     const form = document.createElement("form");
     form.className = "quote";
     form.noValidate = true;
@@ -598,6 +648,11 @@ class SpaceEstimatorElement extends HTMLElement {
       '<div class="formerror" role="alert" hidden></div><button class="primary wide" type="submit">Solicitar cotação</button>';
     (form.querySelector(".privacylink") as HTMLAnchorElement).href = this.privacyUrl();
     const field = (name: string) => form.querySelector('[name="' + name + '"]') as HTMLInputElement;
+    /** Another unit picked in "Também temos na rede": the quote (and the estimate) go there. */
+    const chosenUnit = () => {
+      const picked = network?.querySelector<HTMLInputElement>('input[name="quoteunit"]:checked')?.value;
+      return picked && picked !== this.getAttribute("customer-unit") ? picked : "";
+    };
     const problem = form.querySelector(".formerror") as HTMLElement;
     const submit = form.querySelector("button") as HTMLButtonElement;
     const show = (message: string, invalid?: HTMLInputElement) => {
@@ -621,10 +676,11 @@ class SpaceEstimatorElement extends HTMLElement {
       try {
         const response = await fetch(this.api("/v1/estimates/" + encodeURIComponent(finalData.estimateId) + "/quote"), {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name, whatsapp, ...(email ? { email } : {}), contactConsent: true }),
+          body: JSON.stringify({ name, whatsapp, ...(email ? { email } : {}), contactConsent: true, ...(chosenUnit() ? { unitId: chosenUnit() } : {}) }),
         });
         const data = await readJson(response);
         if (!response.ok) throw new Error(data.message || data.error || "Não foi possível enviar o pedido.");
+        network?.remove();
         form.replaceWith(this.quoteDone(data));
         this.dispatchEvent(new CustomEvent("space-quote-requested", { detail: { estimateId: finalData.estimateId, code: data.code }, bubbles: true, composed: true }));
       } catch (error) {

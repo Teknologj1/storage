@@ -15,7 +15,7 @@ let tenantId = "";
 // ---------------------------------------------------------------------------
 // Units (matriz and filiais). Lists show every unit or the one picked at the top; the catalog and the team's
 // estimates use the picked unit (the matriz when "Todas"). Filial staff only ever see their own unit.
-interface Unit { id: string; name: string; kind: "matriz" | "filial"; whatsapp: string | null; customerPath: string }
+interface Unit { id: string; name: string; kind: "matriz" | "filial"; whatsapp: string | null; address?: string | null; customerPath: string }
 let units: Unit[] = [];
 let myUnitId: string | null = null;
 let pickedUnit = "";
@@ -857,7 +857,22 @@ async function openQuote(id: string): Promise<void> {
     detail.innerHTML = '<p class="formmsg">' + esc(error instanceof Error ? error.message : "Não foi possível abrir a cotação.") + '</p>';
   }
 }
-function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]; photoCount: number }): void {
+/** Where the items fit in each unit (a network): the box, free count and price; the matriz can hand the quote over. */
+function networkBlock(quote: any, rows: any[]): string {
+  if (!rows.length) return "";
+  const line = (r: any) => {
+    const facts = r.box ? [formatNumber(boxFloorAreaM2(r.box), 1) + " m²", r.freeCount === null ? "sem controle de quantidade" : r.freeCount + (r.freeCount === 1 ? " livre" : " livres"),
+      typeof r.monthlyPrice === "number" ? brl(r.monthlyPrice) : ""].filter(Boolean).join(" · ") : "";
+    return '<tr' + (r.current ? ' class="netcurrent"' : "") + '><td><strong>' + esc(r.unit.name) + '</strong>' + (r.current ? ' <span class="badge">desta cotação</span>' : r.smaller ? ' <span class="badge new">box menor livre</span>' : "") +
+      (r.unit.address ? "<small>" + esc(r.unit.address) + "</small>" : "") + '</td><td>' + (r.box ? esc(r.box.label) + "<small>" + facts + "</small>" : '<span class="muted">Nenhum box livre comporta</span>') + '</td></tr>';
+  };
+  const others = rows.filter((r) => !r.current);
+  const move = myUnitId ? "" : '<div class="linkrow netmove"><select id="quoteMoveUnit" aria-label="Unidade de destino">' + others.map((r) => '<option value="' + esc(r.unit.id) + '">' + esc(r.unit.name) + '</option>').join("") +
+    '</select><button class="btn light" type="button" id="quoteMove">Passar a cotação para esta unidade</button></div><p class="muted" style="margin:4px 0 0">A estimativa é recalculada com o catálogo da unidade escolhida, e a equipe dela passa a ver a cotação.</p>';
+  return '<h3 style="margin-top:18px">Disponibilidade na rede</h3><div class="tablewrap"><table class="nettable"><thead><tr><th>Unidade</th><th>Box que comporta</th></tr></thead><tbody>' +
+    rows.map(line).join("") + '</tbody></table></div>' + (others.length ? move : "");
+}
+function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]; photoCount: number; network?: any[] }): void {
   const { quote, estimate } = data;
   const firstName = String(quote.name).split(" ")[0];
   const reply = "Olá, " + firstName + "! Aqui é da " + (current?.tenant.name ?? "equipe") + ", sobre a sua cotação " + quote.code + ".";
@@ -872,11 +887,13 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
     '<a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="' + esc("https://wa.me/" + quote.whatsapp + "?text=" + encodeURIComponent(reply)) + '">Responder no WhatsApp</a>' +
     (quote.email ? '<a class="btn light" style="text-decoration:none" href="' + esc("mailto:" + quote.email + "?subject=" + encodeURIComponent("Cotação " + quote.code)) + '">E-mail</a>' : "") +
     '<button class="btn light" type="button" id="quoteEstimate">Ver estimativa</button><button class="btn danger owner-only" type="button" id="deleteQuote">Excluir</button><button class="btn light" type="button" id="closeQuote">Fechar</button></div></div>' +
-    '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv">' + (multiUnit() ? '<dt>Unidade</dt><dd>' + esc(unitName(quote.unitId)) + '</dd>' : "") + '<dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
+    '<div class="qgrid"><div><h3>Cliente</h3><dl class="kv">' + (multiUnit() ? '<dt>Unidade</dt><dd>' + esc(unitName(quote.unitId)) + '</dd>' : "") +
+    (quote.originUnitId && quote.originUnitId !== quote.unitId ? '<dt>Pedido pelo link</dt><dd>' + esc(unitName(quote.originUnitId)) + '</dd>' : "") + '<dt>Nome</dt><dd>' + esc(quote.name) + '</dd><dt>WhatsApp</dt><dd>' + esc(phone(quote.whatsapp)) + '</dd><dt>E-mail</dt><dd>' + esc(quote.email ?? "—") + '</dd></dl>' +
     '<h3 style="margin-top:18px">Estimativa</h3><dl class="kv"><dt>Box indicado</dt><dd>' + esc(box?.label ?? "Nenhum box comporta: atendimento") + '</dd><dt>Área dos itens</dt><dd>' +
     formatNumber(estimate?.estimatedFloorAreaM2 ?? 0) + ' m²</dd><dt>Volume</dt><dd>' + formatNumber(estimate?.totalVolumeM3 ?? 0) + ' m³</dd>' + boxPriceRow(box) + '</dl>' +
     // Notes the customer saw with the result, such as how to store the items to fit this box.
     (estimate?.warnings ?? []).map((warning: string) => '<p class="muted qnote">' + esc(warning) + '</p>').join("") +
+    networkBlock(quote, data.network ?? []) +
     '<form class="qform" id="quoteForm"><label class="muted" for="qStatus">Situação</label><select id="qStatus">' +
     Object.entries(QUOTE_STATUS).map(([value, label]) => '<option value="' + value + '"' + (value === quote.status ? " selected" : "") + '>' + label + '</option>').join("") +
     '</select><label class="muted" for="qNotes">Observações da equipe</label><textarea id="qNotes" maxlength="2000" placeholder="Preço passado, data combinada, motivo da perda..."></textarea>' +
@@ -885,6 +902,23 @@ function renderQuoteDetail(data: { quote: any; estimate: any; photoIds: string[]
   ($("#qNotes") as HTMLTextAreaElement).value = quote.notes ?? "";
   $("#closeQuote").addEventListener("click", () => { $("#quoteDetail").hidden = true; $("#quoteDetail").replaceChildren(); });
   $("#quoteEstimate").addEventListener("click", () => void openEstimate(quote.estimateId, true));
+  document.getElementById("quoteMove")?.addEventListener("click", async (event) => {
+    const select = $("#quoteMoveUnit") as HTMLSelectElement;
+    const target = select.value;
+    if (!target || !confirm("Passar a cotação " + quote.code + " para a unidade " + unitName(target) + "? O box indicado é recalculado com o catálogo dela.")) return;
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    try {
+      await api("/v1/quotes/" + encodeURIComponent(quote.id), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ unitId: target }) });
+      await openQuote(quote.id);
+      formMessage("#quoteMsg", "Cotação passada para a unidade " + unitName(target) + ".", true);
+      await Promise.all([loadQuotes(), refreshEstimates()]);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+      button.disabled = false;
+      formMessage("#quoteMsg", error instanceof Error ? error.message : "Não foi possível mudar a unidade.");
+    }
+  });
   if (estimate) wireItemEditing($("#quoteItems"), quote.estimateId, estimate.items ?? [], () => openQuote(quote.id), ITEMS_TITLE);
   // Owners: removes the customer's contact data; the photos go back to the 24-hour rule and the estimate stays in the history.
   $("#deleteQuote").addEventListener("click", async (event) => {
@@ -1309,8 +1343,9 @@ $("#logoRemove").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------------------
 // Link e site: the customer link, a QR code and one line of code for the company's site (embed.js), per unit.
+/** One link for the whole company (a network's customer picks the unit on the page); filial staff share their unit's. */
 function sharePath(): string {
-  const unit = units.find((u) => u.id === workUnit());
+  const unit = units.find((u) => u.id === (myUnitId ?? "matriz"));
   return unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
 }
 function embedCode(mode: "botao" | "pagina"): string {
@@ -1327,8 +1362,10 @@ function renderShare(): void {
   ($("#shareButtonCode") as HTMLTextAreaElement).value = embedCode("botao");
   ($("#shareInlineCode") as HTMLTextAreaElement).value = embedCode("pagina");
   $("#shareOrigin").textContent = location.origin;
-  const unit = units.find((u) => u.id === workUnit());
-  $("#shareUnitNote").textContent = unit ? "Link, QR Code e código da unidade " + unit.name + ". Troque a unidade no topo da tela para ver os de outra." : "";
+  const unit = myUnitId ? units.find((u) => u.id === myUnitId) : undefined;
+  $("#shareUnitNote").textContent = unit
+    ? "Link, QR Code e código da unidade " + unit.name + ": a página já abre nela, e o cliente pode trocar de unidade."
+    : "Um link só para a empresa toda: na página, o cliente escolhe em qual das " + units.length + " unidades quer guardar e vê onde há box livre. Para um link que já abre numa unidade, use o link direto em Unidades.";
   void import("qrcode").then((QR) => QR.toCanvas($("#shareQr") as HTMLCanvasElement, link, { width: 200, margin: 1, color: { dark: "#18221f", light: "#ffffff" } }))
     .catch(() => formMessage("#shareMsg", "Não foi possível gerar o QR Code agora. O link continua valendo."));
 }
@@ -1376,9 +1413,7 @@ async function loadUnits(): Promise<void> {
 /** Customer link, estimator and notes follow the unit being worked on. */
 function updateUnitContext(): void {
   if (document.getElementById("share")?.classList.contains("active")) renderShare();
-  const unit = units.find((u) => u.id === workUnit());
-  const path = unit?.customerPath ?? current?.tenant.customerPath ?? "/estimar/?empresa=" + encodeURIComponent(tenantId);
-  const link = location.origin + path;
+  const link = location.origin + sharePath();
   ($("#customerLink") as HTMLInputElement).value = link;
   $("#openLink").setAttribute("href", link);
   $("#customerNav").setAttribute("href", link);
@@ -1414,7 +1449,7 @@ let editingUnitId: string | null = null;
 function renderUnits(): void {
   $("#unitRows").innerHTML = units.map((u) => {
     const link = location.origin + u.customerPath;
-    return '<tr><td><strong>' + esc(u.name) + '</strong><small>' + (u.kind === "matriz" ? "Matriz" : "Filial") + '</small></td><td>' +
+    return '<tr><td><strong>' + esc(u.name) + '</strong><small>' + (u.kind === "matriz" ? "Matriz" : "Filial") + (u.address ? " · " + esc(u.address) : "") + '</small></td><td>' +
       (u.whatsapp ? esc(phone(u.whatsapp)) : '<span class="muted">O da empresa</span>') + '</td><td><input class="unitlink" readonly value="' + esc(link) + '" aria-label="Link de ' + esc(u.name) + '"></td>' +
       '<td><div class="rowactions"><button class="btn light" type="button" data-unit-copy="' + esc(link) + '">Copiar link</button><button class="btn light" type="button" data-unit-edit="' + esc(u.id) + '">Editar</button>' +
       (u.kind === "filial" ? '<button class="btn danger" type="button" data-unit-delete="' + esc(u.id) + '">Excluir</button>' : "") + '</div></td></tr>';
@@ -1446,6 +1481,7 @@ function startUnitEdit(id: string): void {
   editingUnitId = id;
   ($("#unitName") as HTMLInputElement).value = unit.name;
   ($("#unitWhatsapp") as HTMLInputElement).value = unit.whatsapp ? phone(unit.whatsapp) : "";
+  ($("#unitAddress") as HTMLInputElement).value = unit.address ?? "";
   $("#unitFormTitle").textContent = "Editar " + unit.name;
   $("#unitSubmit").textContent = "Salvar alterações";
   $("#unitCancel").hidden = false;
@@ -1470,7 +1506,7 @@ async function afterUnitChange(): Promise<void> {
 $("#unitForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("#unitSubmit") as HTMLButtonElement;
-  const body = JSON.stringify({ name: ($("#unitName") as HTMLInputElement).value, whatsapp: ($("#unitWhatsapp") as HTMLInputElement).value });
+  const body = JSON.stringify({ name: ($("#unitName") as HTMLInputElement).value, whatsapp: ($("#unitWhatsapp") as HTMLInputElement).value, address: ($("#unitAddress") as HTMLInputElement).value });
   button.disabled = true;
   try {
     const editing = editingUnitId;

@@ -1,7 +1,7 @@
 export type AuditEventType =
   | "estimate.requested" | "photos.accepted" | "vision.completed"
   | "inventory.reviewed" | "recommendation.generated" | "estimate.failed"
-  | "quote.requested" | "quote.updated" | "quote.deleted";
+  | "quote.requested" | "quote.updated" | "quote.deleted" | "estimate.unit_changed";
 
 export interface AuditEvent {
   eventId: string; estimateId: string; tenantId: string;

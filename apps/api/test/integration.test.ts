@@ -710,7 +710,7 @@ test("units: a filial operator sees only their unit; a size with no box free is 
   const centro = await addUnit("Filial Centro", "(11) 98888-7777");
   assert.equal(centro.statusCode, 201, centro.body);
   assert.deepEqual(centro.json(), {
-    id: "filial-centro", name: "Filial Centro", kind: "filial", whatsapp: "5511988887777",
+    id: "filial-centro", name: "Filial Centro", kind: "filial", whatsapp: "5511988887777", address: null,
     customerPath: `/estimar/?empresa=${REDE}&unidade=filial-centro`,
   });
   const twin = await addUnit("Filial Centro");
@@ -771,7 +771,7 @@ test("units: a filial operator sees only their unit; a size with no box free is 
   assert.equal((await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE, unitId: "nao-existe" } })).statusCode, 404);
   const opened = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: REDE, unitId: "filial-centro" }, remoteAddress: "10.0.9.9" });
   assert.equal(opened.statusCode, 201, opened.body);
-  assert.deepEqual(opened.json().unit, { id: "filial-centro", name: "Filial Centro", kind: "filial" });
+  assert.deepEqual(opened.json().unit, { id: "filial-centro", name: "Filial Centro", kind: "filial", address: null });
   const customerCookie = cookiesOf(opened);
   const { estimate: byCustomer } = await estimate("/api/public/v1", customerCookie);
   assert.equal(byCustomer.statusCode, 201, byCustomer.body);
@@ -963,6 +963,82 @@ test("plans: the platform admin sets what each plan allows; companies at a limit
   const newCompany = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Sem Plano", ownerEmail: "dono@semplano.test", plan: "teste-bloqueio" } });
   assert.equal(newCompany.json().error, "invalid_plan");
   await company({ plan: "profissional", planPrice: 497 });
+});
+
+test("network: the customer picks the unit; a smaller free box in another unit is offered and the quote can go there", { skip }, async () => {
+  await db.query("DELETE FROM rate_limits");
+  const admin = cookiesOf(await login(OWNER, PASSWORD, "10.0.14.1"));
+  const created = await app.inject({ method: "POST", url: "/api/v1/admin/tenants", headers: jsonHeaders(admin), payload: { name: "Rede Norte Sul", ownerEmail: "dono@nortesul.test" } });
+  assert.equal(created.statusCode, 201, created.body);
+  const NS = created.json().tenant.id as string;
+  const owner = await firstLogin("dono@nortesul.test", created.json().owner.temporaryPassword, "10.0.14.2");
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/units", headers: jsonHeaders(owner), payload: { name: "Filial Sul", address: "x".repeat(121) } })).json().error, "invalid_address");
+  const sul = await app.inject({ method: "POST", url: "/api/v1/units", headers: jsonHeaders(owner), payload: { name: "Filial Sul", address: " Rua das Flores, 10 –  Vila Sul " } });
+  assert.equal(sul.statusCode, 201, sul.body);
+  assert.equal(sul.json().address, "Rua das Flores, 10 – Vila Sul");
+
+  // The company link: two units, none chosen yet; the customer picks one.
+  const opened = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: NS }, remoteAddress: "10.0.14.9" });
+  assert.equal(opened.statusCode, 201, opened.body);
+  assert.equal(opened.json().unitChosen, false);
+  assert.deepEqual(opened.json().units.map((u: { id: string }) => u.id), ["matriz", "filial-sul"]);
+  assert.equal(opened.json().units[1].address, "Rua das Flores, 10 – Vila Sul");
+  const customer = cookiesOf(opened);
+  const pick = (unitId: string) => app.inject({ method: "PUT", url: "/api/public/v1/sessions/unit", headers: jsonHeaders(customer), payload: { unitId } });
+  assert.equal((await pick("nao-existe")).json().error, "invalid_unit");
+  assert.equal((await pick("matriz")).json().unit.id, "matriz");
+
+  // First estimate: every box free; it shows the box the items need, and no other unit has a smaller one free.
+  const first = (await estimate("/api/public/v1", customer)).estimate;
+  assert.equal(first.statusCode, 201, first.body);
+  const review = (id: string, items: unknown) => app.inject({ method: "PUT", url: `/api/public/v1/estimates/${id}/review`, headers: { cookie: customer }, payload: { items } });
+  const ideal = (await review(first.json().estimateId, first.json().items)).json();
+  const idealId = ideal.recommendation.box.id as string;
+  assert.deepEqual(ideal.network, []);
+
+  // That size is taken in the matriz and free (counted) in Filial Sul.
+  const catalog = async (unitId: string) => (await app.inject({ method: "GET", url: `/api/v1/boxes?unitId=${unitId}`, headers: { cookie: owner } })).json();
+  const save = async (unitId: string, freeOfIdeal: number) => {
+    const boxes = (await catalog(unitId)).map((b: { id: string; monthlyPrice: number | null }) => ({ ...b, monthlyPrice: b.id === idealId ? 199 : b.monthlyPrice, freeCount: b.id === idealId ? freeOfIdeal : null, totalCount: b.id === idealId ? 5 : null }));
+    const saved = await app.inject({ method: "PUT", url: "/api/v1/boxes", headers: jsonHeaders(owner), payload: { unitId, boxes } });
+    assert.equal(saved.statusCode, 200, saved.body);
+  };
+  await save("matriz", 0);
+  await save("filial-sul", 2);
+  const second = (await estimate("/api/public/v1", customer)).estimate;
+  const reviewed = await review(second.json().estimateId, second.json().items);
+  const result = reviewed.json();
+  assert.notEqual(result.recommendation?.box.id, idealId);
+  assert.deepEqual(result.network.map((o: { unit: { id: string }; box: { id: string } }) => [o.unit.id, o.box.id]), [["filial-sul", idealId]]);
+  assert.equal(result.network[0].unit.address, "Rua das Flores, 10 – Vila Sul");
+  assert.ok(!reviewed.body.includes("monthlyPrice") && !reviewed.body.includes("freeCount"));
+
+  // The quote goes to Filial Sul, recalculated with its catalog; the team sees where it came from.
+  const quote = await app.inject({ method: "POST", url: `/api/public/v1/estimates/${second.json().estimateId}/quote`, headers: jsonHeaders(customer), payload: { name: "Lia", whatsapp: "(11) 95555-4444", contactConsent: true, unitId: "filial-sul" } });
+  assert.equal(quote.statusCode, 201, quote.body);
+  assert.deepEqual([quote.json().unit.id, quote.json().recommendation.box.id, quote.json().tenantName], ["filial-sul", idealId, "Rede Norte Sul – Filial Sul"]);
+  assert.equal((await app.inject({ method: "GET", url: `/api/public/v1/estimates/${second.json().estimateId}`, headers: { cookie: customer } })).statusCode, 200);
+  const list = (await app.inject({ method: "GET", url: "/api/v1/quotes", headers: { cookie: owner } })).json().quotes;
+  const detail = (await app.inject({ method: "GET", url: `/api/v1/quotes/${list[0].id}`, headers: { cookie: owner } })).json();
+  assert.deepEqual([detail.quote.unitId, detail.quote.originUnitId, detail.estimate.recommendation.box.id], ["filial-sul", "matriz", idealId]);
+  const sulRow = detail.network.find((r: { unit: { id: string } }) => r.unit.id === "filial-sul");
+  assert.deepEqual([sulRow.current, sulRow.box.id, sulRow.monthlyPrice, sulRow.freeCount], [true, idealId, 199, 2]);
+  assert.equal(detail.network.find((r: { unit: { id: string } }) => r.unit.id === "matriz").current, false);
+
+  // The matriz can hand it back; filial staff cannot move quotes.
+  const back = await app.inject({ method: "PATCH", url: `/api/v1/quotes/${list[0].id}`, headers: jsonHeaders(owner), payload: { unitId: "matriz" } });
+  assert.deepEqual([back.json().unitId, back.json().originUnitId], ["matriz", "matriz"]);
+  assert.equal((await app.inject({ method: "PATCH", url: `/api/v1/quotes/${list[0].id}`, headers: jsonHeaders(owner), payload: { unitId: "nao-existe" } })).statusCode, 404);
+  const member = await app.inject({ method: "POST", url: "/api/v1/team", headers: jsonHeaders(owner), payload: { email: "op@nortesul.test", role: "operator", unitId: "filial-sul" } });
+  const sulStaff = await firstLogin("op@nortesul.test", member.json().temporaryPassword, "10.0.14.3");
+  assert.equal((await app.inject({ method: "PATCH", url: `/api/v1/quotes/${list[0].id}`, headers: jsonHeaders(sulStaff), payload: { unitId: "filial-sul" } })).json().error, "unit_move_not_allowed");
+
+  // Back on the company link, the visitor keeps the unit picked; a unit's own link comes with it chosen.
+  await pick("filial-sul");
+  const again = await app.inject({ method: "POST", url: "/api/public/v1/sessions", headers: { cookie: customer }, payload: { tenantId: NS } });
+  assert.deepEqual([again.statusCode, again.json().unit.id, again.json().unitChosen], [200, "filial-sul", true]);
+  const direct = await app.inject({ method: "POST", url: "/api/public/v1/sessions", payload: { tenantId: NS, unitId: "filial-sul" }, remoteAddress: "10.0.14.8" });
+  assert.deepEqual([direct.json().unit.id, direct.json().unitChosen], ["filial-sul", true]);
 });
 
 test("appearance: owners set color, welcome and logo; customer page and companies' sites read them", { skip }, async () => {

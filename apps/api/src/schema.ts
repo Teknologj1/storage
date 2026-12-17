@@ -129,6 +129,14 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('storage_boxes') AND attname = 'free_count' AND NOT attisdropped) THEN
     ALTER TABLE storage_boxes ADD COLUMN free_count integer CHECK (free_count >= 0);
   END IF;
+  -- Neighbourhood or address of a unit, shown to customers choosing where to store (optional).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenant_units') AND attname = 'address' AND NOT attisdropped) THEN
+    ALTER TABLE tenant_units ADD COLUMN address text;
+  END IF;
+  -- A quote the customer sent to another unit than the one of their link keeps where it came from.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('quote_requests') AND attname = 'origin_unit_id' AND NOT attisdropped) THEN
+    ALTER TABLE quote_requests ADD COLUMN origin_unit_id text;
+  END IF;
   -- How many boxes of this size the unit has in all (null when not filled in).
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('storage_boxes') AND attname = 'total_count' AND NOT attisdropped) THEN
     ALTER TABLE storage_boxes ADD COLUMN total_count integer CHECK (total_count >= 0);
