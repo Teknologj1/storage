@@ -77,7 +77,10 @@ export interface TenantOverview {
   billing: Billing;
   /** Plan, limits and use in the current cycle. */
   plan: PlanStatus;
+  /** AI chosen for this company; null: the site's default. */
+  vision: TenantVision;
 }
+export interface TenantVision { provider: string | null; model: string | null }
 export interface TenantRecord {
   id: string; name: string; whatsapp: string | null;
   /** Privacy policy data (Operação menu); null until an owner fills it. */
@@ -161,6 +164,15 @@ export class PostgresStore implements AuditRepository {
     await this.pool.query("INSERT INTO tenants(id,name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET name=COALESCE(tenants.name, EXCLUDED.name)", [tenantId, name]);
     await this.pool.query("INSERT INTO tenant_units(tenant_id,id,name,kind) VALUES($1,$2,'Matriz','matriz') ON CONFLICT DO NOTHING", [tenantId, MAIN_UNIT]);
   }
+  /** The AI chosen for a company by the platform admin (null: the site's default). */
+  async getVision(tenantId: string): Promise<TenantVision | undefined> {
+    const r = await this.pool.query("SELECT vision_provider, vision_model FROM tenants WHERE id=$1", [tenantId]);
+    const row = r.rows[0];
+    return row ? { provider: row.vision_provider ?? null, model: row.vision_model ?? null } : undefined;
+  }
+  async setVision(tenantId: string, vision: TenantVision): Promise<void> {
+    await this.pool.query("UPDATE tenants SET vision_provider=$2, vision_model=$3 WHERE id=$1", [tenantId, vision.provider, vision.model]);
+  }
   async tenantExists(tenantId: string): Promise<boolean> {
     const r = await this.pool.query("SELECT 1 FROM tenants WHERE id=$1", [tenantId]);
     return (r.rowCount ?? 0) > 0;
@@ -175,7 +187,7 @@ export class PostgresStore implements AuditRepository {
         (SELECT count(*)::int FROM estimates e WHERE e.tenant_id=t.id AND e.created_at > now() - interval '30 days') AS estimates30d,
         (SELECT count(*)::int FROM quote_requests q WHERE q.tenant_id=t.id AND q.created_at > now() - interval '30 days') AS quotes30d,
         ${billingColumns("t")},
-        t.max_units, t.max_members, t.max_estimates
+        t.max_units, t.max_members, t.max_estimates, t.vision_provider, t.vision_model
       FROM tenants t ORDER BY t.created_at, t.id`);
     const plans = new Map((await this.listPlans()).map((plan) => [plan.id, plan]));
     const today = todaySaoPaulo();
@@ -190,6 +202,7 @@ export class PostgresStore implements AuditRepository {
       return {
         id: row.id, name: row.name, createdAt: new Date(row.created_at).toISOString(), owners: row.owners,
         members: row.members, units: row.units, estimates30d: row.estimates30d, quotes30d: row.quotes30d, billing: toBilling(row),
+        vision: { provider: row.vision_provider ?? null, model: row.vision_model ?? null },
         plan: {
           plan, overrides,
           limits: { units: effective(overrides.maxUnits, plan, "maxUnits"), members: effective(overrides.maxMembers, plan, "maxMembers"), estimates: effective(overrides.maxEstimates, plan, "maxEstimates"), blockEstimates: plan?.blockEstimates ?? false },

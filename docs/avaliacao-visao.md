@@ -1,6 +1,6 @@
 # Avaliação da IA de visão (OpenAI × Claude)
 
-Serve para escolher o provedor e o modelo padrão com fotos reais, antes de ligar a IA em produção. O script envia as mesmas fotos, com o mesmo pedido (`storage-inventory-4-pt-br`), a cada provedor. Depois compara o resultado com uma lista feita à mão.
+Serve para escolher o provedor e o modelo padrão com fotos reais, antes de ligar a IA em produção. O script envia as mesmas fotos, com o mesmo pedido (`storage-inventory-5-pt-br`), a cada provedor. Depois compara o resultado com uma lista feita à mão.
 
 ## 1. Monte os casos
 

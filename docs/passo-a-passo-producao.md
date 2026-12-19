@@ -86,7 +86,7 @@ Abra `https://<seu-domínio>/api/readyz` no navegador. O certo é aparecer:
 - `"status":"ready"`;
 - `"visionProvider":"openai"`;
 - `"openaiKey":true`;
-- `"version":"0.13.0"`, depois do merge da tela Comparar IA.
+- `"version":"0.14.0"`, depois do merge da IA por empresa.
 
 Se aparecer `demo`, a variável não foi salva em Production ou faltou o Redeploy. Se aparecer `openai_key_missing`, a chave não está no ambiente certo ou o nome da variável está errado.
 
@@ -197,6 +197,13 @@ A lista mostra os donos, o plano e a situação da cobrança e o **uso no ciclo*
 
 Em **Plano e cobrança**, na linha da empresa, também ficam os **Limites desta empresa**: em branco, vale o limite do plano (aparece como "Do plano: N"); preenchido, só esta empresa ganha outro limite, por exemplo uma unidade a mais sem mudar de plano. Na lista, esse limite aparece com um asterisco.
 
+**IA das estimativas**, na linha da empresa, escolhe qual IA analisa as fotos dos clientes dela:
+
+- **Padrão do sistema**: a do `VISION_PROVIDER` (hoje, OpenAI · `gpt-5.4-mini`). É o normal.
+- **OpenAI** ou **Claude**, com o modelo: vale só para essa empresa, a partir da próxima estimativa, sem deploy.
+
+Uma IA sem chave cadastrada na Vercel aparece como "(sem chave)" e não pode ser escolhida. Se a chave for removida depois, as estimativas dessa empresa voltam sozinhas para o padrão do sistema, sem deixar o cliente sem resposta. Antes de trocar, compare as IAs com fotos reais em **Comparar IA** (3.9). Um uso possível: um modelo mais forte só para os planos mais caros.
+
 ### 3.7 Planos e limites
 
 No menu **Planos** (só para a administração da Boxly) ficam o nome, a mensalidade sugerida e os limites de cada plano. Começa com os planos aprovados:
@@ -251,7 +258,7 @@ O que aparece, lado a lado: o box sugerido, o volume, a área de piso, cada item
 
 - Nada vira estimativa, não conta no plano de nenhuma empresa e as fotos são apagadas em 24 horas.
 - O custo é uma estimativa pelos tokens e pela tabela de preços (`packages/vision-provider/src/pricing.ts`). A cobrança real fica no painel de cada provedor.
-- Para trocar a IA do site depois da escolha: `VISION_PROVIDER=anthropic` (e, se quiser outro modelo, `ANTHROPIC_VISION_MODEL`) na Vercel, e refaça o deploy.
+- Para trocar a IA de uma empresa, use **Empresas → IA das estimativas** (3.6). Para trocar a de todas: `VISION_PROVIDER=anthropic` (e, se quiser outro modelo, `ANTHROPIC_VISION_MODEL`) na Vercel, e refaça o deploy.
 
 ## 4. Teste completo pelo celular
 

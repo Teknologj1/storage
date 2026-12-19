@@ -1154,3 +1154,36 @@ test("comparar IA: the platform admin runs the same photos on each provider; not
     if (savedKey !== undefined) process.env.ANTHROPIC_API_KEY = savedKey;
   }
 });
+
+test("IA por empresa: the platform admin picks the AI of each company; a provider without a key is refused", { skip }, async () => {
+  await db.query("DELETE FROM rate_limits");
+  const saved = { openai: process.env.OPENAI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY };
+  delete process.env.OPENAI_API_KEY; delete process.env.ANTHROPIC_API_KEY;
+  try {
+    const admin = cookiesOf(await login(OWNER, PASSWORD, "10.0.15.1"));
+    const owner = cookiesOf(await login(REDE_OWNER, "Senha-forte-123", "10.0.15.2"));
+    const setAi = (payload: object, id = REDE, cookie = admin) => app.inject({ method: "PUT", url: `/api/v1/admin/tenants/${id}/vision`, headers: jsonHeaders(cookie), payload });
+    const overview = async () => (await app.inject({ method: "GET", url: "/api/v1/admin/tenants", headers: { cookie: admin } })).json().tenants.find((t: { id: string }) => t.id === REDE);
+
+    assert.deepEqual((await overview()).vision, { provider: null, model: null });
+    assert.equal((await setAi({ provider: "demo" }, REDE, owner)).json().error, "platform_admin_required");
+    assert.equal((await setAi({ provider: "demo" }, "nao-existe")).statusCode, 404);
+    assert.equal((await setAi({ provider: "gemini" })).json().error, "invalid_provider");
+    const missing = await setAi({ provider: "anthropic", model: "claude-haiku-5-5" });
+    assert.equal(missing.statusCode, 409);
+    assert.equal(missing.json().error, "anthropic_key_missing");
+    assert.equal((await setAi({ provider: "demo", model: "Modelo X" })).json().error, "invalid_model");
+
+    process.env.ANTHROPIC_API_KEY = "sk-ant-test-not-real";
+    const ok = await setAi({ provider: "anthropic", model: "claude-haiku-5-5" });
+    assert.equal(ok.statusCode, 200, ok.body);
+    assert.deepEqual((await overview()).vision, { provider: "anthropic", model: "claude-haiku-5-5" });
+    assert.deepEqual((await db.query("SELECT vision_provider, vision_model FROM tenants WHERE id=$1", [REDE])).rows[0], { vision_provider: "anthropic", vision_model: "claude-haiku-5-5" });
+
+    assert.deepEqual((await setAi({ provider: null })).json().vision, { provider: null, model: null });
+    assert.deepEqual((await overview()).vision, { provider: null, model: null });
+  } finally {
+    if (saved.openai !== undefined) process.env.OPENAI_API_KEY = saved.openai;
+    if (saved.anthropic !== undefined) process.env.ANTHROPIC_API_KEY = saved.anthropic; else delete process.env.ANTHROPIC_API_KEY;
+  }
+});

@@ -38,7 +38,7 @@ Já existem:
 - API REST Fastify para upload de imagens, catálogo, estimativas, revisão e auditoria.
 - Persistência PostgreSQL e adaptação para Supabase Storage privado.
 - Vídeos de até 60 segundos processados no navegador, com amostragem de até oito quadros JPEG. O backend recebe os quadros como imagens; não armazena o vídeo original.
-- Análise por IA com dois adaptadores, OpenAI e Anthropic (Claude), que usam o mesmo pedido (`storage-inventory-4-pt-br`) com tamanhos típicos de móveis e âncoras de escala. O modo `demo` continua como padrão para testes.
+- Análise por IA com dois adaptadores, OpenAI e Anthropic (Claude), que usam o mesmo pedido (`storage-inventory-5-pt-br`) com tamanhos típicos de móveis e âncoras de escala. O modo `demo` continua como padrão para testes.
 - Script de comparação dos provedores com casos reais (`pnpm avaliar-visao`): box certo, erro de volume e área, itens faltando ou sobrando, tempo e custo.
 - Cálculo determinístico do menor box (`space-fit-0.3.0`): a área de piso vem do volume total arrumado até a altura do box, guarda em pé sofás, colchões, camas e mesas, confere piso e porta. Na conferência, o cliente escolhe para cada item **Guardar**: Normal, Em pé ou Empilha.
 - A equipe edita os itens de uma cotação ou estimativa (nome, quantidade, medidas, Guardar; incluir e remover), e o box é recalculado com o catálogo da unidade.

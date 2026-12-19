@@ -154,3 +154,31 @@ test("cost estimate: known models, dated names and unknown ones", async () => {
   assert.equal(visionCostUsd("modelo-novo", 10_000, 2_000), null);
   assert.equal(visionCostUsd("claude-haiku-5-5", undefined, 10), null);
 });
+
+test("each company's estimates go to the AI chosen for it; a choice without a key falls back to the default", async () => {
+  const { visionFor } = await import("../src/server.js");
+  const made: string[] = [];
+  const fallback = { providerName: "openai", analyze: async () => { throw new Error("unused"); } };
+  let chosen: { provider: string | null; model: string | null } | undefined = { provider: "anthropic", model: "claude-haiku-5-5" };
+  const services = {
+    vision: fallback,
+    store: { getVision: async () => chosen },
+    makeVision: (provider: string, model: string, key: string | undefined) => { made.push(provider + "|" + model + "|" + (key ? "key" : "-")); return { providerName: provider, analyze: fallback.analyze }; },
+  } as never;
+  const saved = process.env.ANTHROPIC_API_KEY;
+  try {
+    process.env.ANTHROPIC_API_KEY = "sk-ant-test-not-real";
+    assert.equal((await visionFor(services, "empresa")).providerName, "anthropic");
+    assert.deepEqual(made, ["anthropic|claude-haiku-5-5|key"]);
+    chosen = { provider: "anthropic", model: null };
+    await visionFor(services, "empresa");
+    assert.equal(made.at(-1), "anthropic|claude-opus-5-5|key");
+    delete process.env.ANTHROPIC_API_KEY;
+    assert.equal(await visionFor(services, "empresa"), fallback);
+    chosen = { provider: null, model: null };
+    assert.equal(await visionFor(services, "empresa"), fallback);
+    assert.equal(made.length, 2);
+  } finally {
+    if (saved !== undefined) process.env.ANTHROPIC_API_KEY = saved;
+  }
+});
