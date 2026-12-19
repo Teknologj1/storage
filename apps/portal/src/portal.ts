@@ -1549,23 +1549,59 @@ function usageMeters(p: any, quotes30d?: number): string {
 }
 async function loadCompanies(): Promise<void> {
   try {
-    const [data] = await Promise.all([api("/v1/admin/tenants"), loadPlans()]);
+    const [data] = await Promise.all([api("/v1/admin/tenants"), loadPlans(), loadAiOptions().catch(() => undefined)]);
     fillPlanSelect($("#companyPlan") as HTMLSelectElement, null);
     companies = data.tenants;
     $("#companyRows").innerHTML = companies.map((t: any) => '<tr><td><strong>' + esc(t.name) + '</strong><small>' + esc(t.id) + ' · desde ' +
       new Date(t.createdAt).toLocaleDateString("pt-BR") + '</small></td><td>' + (t.owners.length ? t.owners.map(esc).join("<br>") : '<span class="muted">Sem dono</span>') +
       '</td><td>' + (t.billing.plan ? '<strong>' + esc(t.billing.planName ?? t.billing.plan) + '</strong>' + (typeof t.billing.planPrice === "number" ? " · " + brl(t.billing.planPrice) : "") + "<br>" : '<span class="muted">Sem plano</span><br>') +
-      billingBadge(t.billing) + '</td><td>' + usageMeters(t.plan, t.quotes30d) +
+      billingBadge(t.billing) + '</td><td>' + usageMeters(t.plan, t.quotes30d) + '</td><td>' + aiPicker(t) +
       '</td><td><a href="' + esc(t.customerPath) + '" target="_blank" rel="noopener">' + esc(t.customerPath) + '</a></td><td><div class="companyactions">' +
       (t.billing.paidUntil ? '<button class="btn light paid" type="button" data-id="' + esc(t.id) + '">Pagamento recebido</button>' : "") +
       '<button class="btn light billing" type="button" data-id="' + esc(t.id) + '">Plano e cobrança</button></div></td></tr>').join("") ||
-      '<tr><td colspan="6" class="muted">Nenhuma empresa.</td></tr>';
+      '<tr><td colspan="7" class="muted">Nenhuma empresa.</td></tr>';
+    document.querySelectorAll<HTMLSelectElement>("#companyRows .aipick").forEach((select) => select.addEventListener("change", () => void saveAi(select)));
     document.querySelectorAll<HTMLButtonElement>("#companyRows .paid").forEach((button) => button.addEventListener("click", () => void recordPayment(button.dataset.id!)));
     document.querySelectorAll<HTMLButtonElement>("#companyRows .billing").forEach((button) => button.addEventListener("click", () => openBilling(button.dataset.id!)));
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
-    $("#companyRows").innerHTML = '<tr><td colspan="6">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
+    $("#companyRows").innerHTML = '<tr><td colspan="7">' + esc(error instanceof Error ? error.message : "Não foi possível carregar as empresas.") + '</td></tr>';
   }
+}
+/** Empresas → IA das estimativas: the site's default, or one AI and model for this company. */
+const aiLabel = (provider: string, model: string) => (COMPARE_NAMES[provider] ?? provider) + " · " + model;
+function aiPicker(company: any): string {
+  if (!compareProviders.length) return '<span class="muted">' + (company.vision?.provider ? esc(aiLabel(company.vision.provider, company.vision.model ?? "padrão")) : "Padrão do sistema") + "</span>";
+  const current = company.vision?.provider ? company.vision.provider + "|" + (company.vision.model ?? compareProviders.find((p) => p.id === company.vision.provider)?.defaultModel ?? "") : "";
+  let options = '<option value="">Padrão do sistema' + (compareActive ? " (" + esc(aiLabel(compareActive.provider, compareActive.model)) + ")" : "") + "</option>";
+  let found = current === "";
+  for (const p of compareProviders) {
+    options += '<optgroup label="' + esc(COMPARE_NAMES[p.id] ?? p.id) + '">' + p.models.map((m) => {
+      const value = p.id + "|" + m.id;
+      if (value === current) found = true;
+      return '<option value="' + esc(value) + '"' + (value === current ? " selected" : "") + (p.configured || value === current ? "" : " disabled") + ">" + esc(aiLabel(p.id, m.id)) + (p.configured ? "" : " (sem chave)") + "</option>";
+    }).join("") + "</optgroup>";
+  }
+  if (!found) options += '<option value="' + esc(current) + '" selected>' + esc(aiLabel(company.vision.provider, company.vision.model ?? "padrão")) + "</option>";
+  return '<select class="aipick" aria-label="IA das estimativas de ' + esc(company.name) + '" data-id="' + esc(company.id) + '" data-current="' + esc(current) + '">' + options + '</select><span class="aimsg"></span>';
+}
+async function saveAi(select: HTMLSelectElement): Promise<void> {
+  const note = select.nextElementSibling as HTMLElement;
+  const [provider, model] = select.value ? select.value.split("|") : [null, null];
+  select.disabled = true;
+  try {
+    await api("/v1/admin/tenants/" + encodeURIComponent(select.dataset.id!) + "/vision", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, model }) });
+    select.dataset.current = select.value;
+    const company = companies.find((t) => t.id === select.dataset.id);
+    if (company) company.vision = { provider, model };
+    note.className = "aimsg ok";
+    note.textContent = "Salvo. Vale para a próxima estimativa.";
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { showLogin(error.message); return; }
+    select.value = select.dataset.current ?? "";
+    note.className = "aimsg err";
+    note.textContent = error instanceof Error ? error.message : "Não foi possível salvar.";
+  } finally { select.disabled = false; }
 }
 async function recordPayment(id: string): Promise<void> {
   const company = companies.find((t) => t.id === id);
@@ -1828,10 +1864,18 @@ let compareProviders: CompareProvider[] = [];
 let comparePhotos: { key: string; assets: { assetId: string; sha256: string }[] } | null = null;
 let compareThumbs: string[] = [];
 
+let compareActive: { provider: string; model: string } | null = null;
+/** AIs, models and keys on the server (Comparar IA and Empresas → IA das estimativas). */
+async function loadAiOptions(): Promise<void> {
+  if (compareProviders.length) return;
+  const options = await api("/v1/admin/vision-compare");
+  compareProviders = options.providers;
+  compareActive = options.active;
+}
 async function loadCompare(): Promise<void> {
   fillRightBox();
-  if (compareProviders.length) return;
-  try { compareProviders = (await api("/v1/admin/vision-compare")).providers; }
+  if ($("#cmpA").childElementCount) return;
+  try { await loadAiOptions(); }
   catch (error) { handleFailure(error, "Não foi possível carregar as opções."); return; }
   const options = compareProviders.map((p) => '<optgroup label="' + esc(COMPARE_NAMES[p.id] ?? p.id) + '">' + p.models.map((m) =>
     '<option value="' + esc(p.id + "|" + m.id) + '"' + (p.configured ? "" : " disabled") + ">" + esc(m.id) +

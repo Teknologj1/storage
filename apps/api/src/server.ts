@@ -18,7 +18,7 @@ import { QUOTE_PHOTO_DAYS, normalizeWhatsapp, quoteCode, quoteMessage, whatsappL
 import { formatCnpj } from "./company.js";
 import { SCHEMA_SQL } from "./schema.js";
 
-export const API_VERSION = "0.13.0";
+export const API_VERSION = "0.14.0";
 const SERVICE_NAME = "space-estimation-api";
 const MAX_UPLOAD_BYTES = isVercel ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
 const PHOTO_RETENTION_HOURS = 24;
@@ -109,6 +109,8 @@ export interface Services {
   auth: AuthProvider;
   vision: VisionAnalysisProvider;
   providerMode: string;
+  /** A provider for one AI and model, built once and reused (each company may use its own: Empresas → IA). */
+  makeVision(provider: "openai" | "anthropic" | "demo", model: string, key: string | undefined): VisionAnalysisProvider;
 }
 let servicesPromise: Promise<Services> | undefined;
 let lastFailure: { error: StartupError; at: number } | undefined;
@@ -197,12 +199,24 @@ async function createServices(): Promise<Services> {
     if (!asset) throw new Error("photo_asset_not_found");
     return images.read(asset);
   };
+  const built = new Map<string, VisionAnalysisProvider>();
+  const makeVision = (provider: "openai" | "anthropic" | "demo", model: string, key: string | undefined): VisionAnalysisProvider => {
+    const id = provider + "|" + model + "|" + (key ? sha256(key).slice(0, 12) : "");
+    let made = built.get(id);
+    if (!made) {
+      made = provider === "openai" ? new OpenAIVisionProvider(key!, model, readPhoto)
+        : provider === "anthropic" ? new AnthropicVisionProvider(key!, model, readPhoto)
+          : new DemoVisionProvider();
+      built.set(id, made);
+    }
+    return made;
+  };
   const vision: VisionAnalysisProvider = providerMode === "openai"
-    ? new OpenAIVisionProvider(openaiKey!, readEnv(ENV.openaiModel) ?? "gpt-5.4-mini", readPhoto)
+    ? makeVision("openai", readEnv(ENV.openaiModel) ?? "gpt-5.4-mini", openaiKey)
     : providerMode === "anthropic"
-      ? new AnthropicVisionProvider(anthropicKey!, readEnv(ENV.anthropicModel) ?? DEFAULT_ANTHROPIC_VISION_MODEL, readPhoto)
+      ? makeVision("anthropic", readEnv(ENV.anthropicModel) ?? DEFAULT_ANTHROPIC_VISION_MODEL, anthropicKey)
       : new DemoVisionProvider();
-  return { store, images, auth, vision, providerMode };
+  return { store, images, auth, vision, providerMode, makeVision };
 }
 
 export async function pruneExpiredPhotos({ store, images }: Services): Promise<{ deleted: number; failed: number }> {
@@ -970,7 +984,8 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
       return reply.code(400).send({ error: "invalid_request", message: "Aceite o processamento e envie de duas a oito fotos." });
     }
     const tenantId = principal.tenantId;
-    const { store, vision } = await getServices();
+    const services = await getServices();
+    const { store } = services;
     // The unit decides the catalog and who on the team sees the estimate.
     const unit = principal.kind === "customer"
       ? await store.getUnit(tenantId, principal.unitId)
@@ -1000,6 +1015,7 @@ function registerEstimateFlow(prefix: "/api/v1" | "/api/public/v1", resolve: Res
         : `O seu ${planName(plan)} chegou a ${plan.limits.estimates} estimativas neste ciclo (até ${brDate(plan.cycle.end)}). Para ampliar, fale com a Boxly.`);
     }
     const photos = body.photos;
+    const vision = await visionFor(services, tenantId);
     const photoAssets = await Promise.all(photos.map(async (photo) => ({ photo, asset: await store.getAsset(tenantId, photo.assetId) })));
     if (photoAssets.some(({ photo, asset }) => !asset || asset.sha256 !== photo.sha256 ||
       (principal.kind === "customer" && asset.customerSessionId !== principal.sessionId))) {
@@ -1692,7 +1708,8 @@ app.post<{ Body: { provider?: unknown; model?: unknown; photos?: unknown; unitId
         : "Cadastre ANTHROPIC_API_KEY na Vercel (serviço da API) para testar o Claude.",
     });
   }
-  const { store, images } = await getServices();
+  const services = await getServices();
+  const { store } = services;
   await limit(store, "compare:" + actorKey(principal), 120, 3600, "Limite de comparações atingido. Aguarde e tente novamente.");
   const tenantId = principal.tenantId;
   const assets = await Promise.all(photos.map((photo) => store.getAsset(tenantId, photo.assetId as string)));
@@ -1700,14 +1717,7 @@ app.post<{ Body: { provider?: unknown; model?: unknown; photos?: unknown; unitId
     return reply.code(400).send({ error: "invalid_photo_reference", message: "Uma ou mais fotos expiraram. Envie as fotos de novo." });
   }
   const unit = await operatorUnit(store, principal, body.unitId);
-  const readPhoto = async (owner: string, assetId: string) => {
-    const asset = await store.getAsset(owner, assetId);
-    if (!asset) throw new Error("photo_asset_not_found");
-    return images.read(asset);
-  };
-  const vision: VisionAnalysisProvider = provider === "openai"
-    ? new OpenAIVisionProvider(key!, model, readPhoto)
-    : provider === "anthropic" ? new AnthropicVisionProvider(key!, model, readPhoto) : new DemoVisionProvider();
+  const vision = services.makeVision(provider, model, key);
   const startedAt = Date.now();
   let analysis: VisionAnalysis;
   try {
@@ -1736,6 +1746,49 @@ app.post<{ Body: { provider?: unknown; model?: unknown; photos?: unknown; unitId
     box: result.recommendation ? { id: result.recommendation.box.id, label: result.recommendation.box.label, areaM2: boxFloorAreaM2(result.recommendation.box) } : null,
     status: result.status,
   };
+});
+
+/**
+ * The AI that analyses a company's photos: the one chosen in Empresas → IA, or the site's VISION_PROVIDER.
+ * A choice whose key was removed from the server falls back to the default instead of failing the customer.
+ */
+export async function visionFor(services: Services, tenantId: string): Promise<VisionAnalysisProvider> {
+  const chosen = await services.store.getVision(tenantId);
+  const provider = compareProviders().find((id) => id === chosen?.provider);
+  if (!provider) return services.vision;
+  const key = compareKey(provider);
+  if (provider !== "demo" && !key) {
+    app.log.warn({ tenantId, provider }, "company AI has no key on the server; using the default");
+    return services.vision;
+  }
+  return services.makeVision(provider, chosen?.model ?? compareDefaultModel(provider), key);
+}
+
+// Empresas → IA: which AI and model analyse each company's photos (null: the site's default).
+app.put<{ Params: { id: string }; Body: { provider?: unknown; model?: unknown } }>("/api/v1/admin/tenants/:id/vision", async (request, reply) => {
+  await platformAdmin(request, reply);
+  const { store } = await getServices();
+  const tenantId = tenantFrom(request.params.id);
+  if (!tenantId || !await store.getVision(tenantId)) return reply.code(404).send({ error: "tenant_not_found", message: "Empresa não encontrada." });
+  const body = request.body ?? {};
+  if (isBlank(body.provider)) {
+    await store.setVision(tenantId, { provider: null, model: null });
+    request.log.info({ tenantId }, "company AI set to the default");
+    return { id: tenantId, vision: { provider: null, model: null } };
+  }
+  const provider = compareProviders().find((id) => id === body.provider);
+  if (!provider) return reply.code(400).send({ error: "invalid_provider", message: "Escolha OpenAI, Claude ou o padrão do sistema." });
+  const model = isBlank(body.model) ? null : body.model;
+  if (model !== null && (typeof model !== "string" || !MODEL_RE.test(model))) return reply.code(400).send({ error: "invalid_model", message: "Nome de modelo inválido." });
+  if (provider !== "demo" && !compareKey(provider)) {
+    return reply.code(409).send({
+      error: provider + "_key_missing",
+      message: "Cadastre " + (provider === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY") + " na Vercel antes de usar esta IA. Sem a chave, os clientes desta empresa ficariam sem análise.",
+    });
+  }
+  await store.setVision(tenantId, { provider, model });
+  request.log.info({ tenantId, provider, model }, "company AI changed");
+  return { id: tenantId, vision: { provider, model } };
 });
 
 /** A readable reason for a failed comparison run. */

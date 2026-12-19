@@ -154,6 +154,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'max_units' AND NOT attisdropped) THEN
     ALTER TABLE tenants ADD COLUMN max_units integer, ADD COLUMN max_members integer, ADD COLUMN max_estimates integer;
   END IF;
+  -- AI that analyses this company's photos (null: the site's VISION_PROVIDER and model).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('tenants') AND attname = 'vision_provider' AND NOT attisdropped) THEN
+    ALTER TABLE tenants ADD COLUMN vision_provider text, ADD COLUMN vision_model text;
+  END IF;
   -- Supabase publishes the public schema through its Data API. With RLS on and no policies, the
   -- publishable/anon key reads nothing; the API connects as the tables' owner and is not affected.
   FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'customer_sessions', 'rate_limits', 'image_assets', 'storage_boxes', 'estimates', 'audit_events', 'quote_requests', 'password_resets', 'tenant_units', 'plans'] LOOP

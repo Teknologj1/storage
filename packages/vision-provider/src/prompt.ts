@@ -1,7 +1,7 @@
 import { TYPICAL_ITEMS, type Confidence, type DetectedItem } from "@espaco/estimation";
 
 /** Shared by every real provider so OpenAI and Claude are compared on the same instructions. */
-export const PROMPT_VERSION = "storage-inventory-4-pt-br";
+export const PROMPT_VERSION = "storage-inventory-5-pt-br";
 
 /** Strict JSON schema of the answer (OpenAI json_schema and Claude output_config.format). */
 export const INVENTORY_SCHEMA = {
@@ -41,7 +41,7 @@ export const INVENTORY_INSTRUCTIONS = [
   "",
   "Rules:",
   "1. List every movable item that will go into storage. Ignore fixed parts of the room: built-in cabinets, sinks, doors, windows, light fixtures, the floor and walls.",
-  "2. The same item often appears in several photos. Merge repeated views and never count one item twice.",
+  "2. The same item often appears in several photos. Merge repeated views and never count one item twice: take each quantity from the photo that shows the whole group best (usually the widest one) instead of adding counts from different photos. When a quantity is uncertain (pieces stacked, hidden or blurred), give your best count and add a warning naming the item.",
   "3. Return one row per kind of item with its quantity (e.g. 4 identical chairs = one row with quantity 4).",
   "4. dimensionsM is the bounding box of ONE unit in meters: height = vertical size, length = longest horizontal side, width = the other horizontal side (depth).",
   "   Measure furniture as it will be stored: retractable, reclining and extendable sofas, armchairs and tables CLOSED (seat pushed in, footrest down, leaves removed), even when the photo shows them open; say so in evidence.",
@@ -57,7 +57,7 @@ export const INVENTORY_INSTRUCTIONS = [
   "12. Add warnings when the photos are dark, blurred, show only part of the room, or have no scale reference.",
   "13. If the photos do not show storable belongings, return an empty items array and explain why in warnings.",
   "",
-  "Language: write every text field in Brazilian Portuguese (pt-BR). category is a short item name such as \"sofá de 3 lugares\", \"caixa média\" or \"geladeira duplex\"; evidence is one short sentence about what you saw; warnings are full sentences for the customer.",
+  "Language: write every text field in Brazilian Portuguese (pt-BR). category is a short item name such as \"sofá de 3 lugares\", \"caixa média\" or \"geladeira duplex\"; evidence is one short sentence (at most 12 words) about what you saw; warnings are full sentences for the customer.",
 ].join("\n");
 
 export interface ProviderUsage { inputTokens: number; outputTokens: number }

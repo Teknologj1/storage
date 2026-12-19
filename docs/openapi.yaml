@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Boxly Estimation API
-  version: 0.13.0
+  version: 0.14.0
   description: |
     API própria do portal. Operadores entram com e-mail e senha (Supabase Auth, via API) e recebem cookies HttpOnly;
     a operação (tenant) vem do login, nunca só da requisição. Clientes usam a página pública com uma sessão de
@@ -311,6 +311,7 @@ paths:
                         estimates30d: { type: integer }
                         quotes30d: { type: integer }
                         plan: { $ref: "#/components/schemas/PlanStatus" }
+                        vision: { $ref: "#/components/schemas/TenantVision" }
                         billing: { $ref: "#/components/schemas/Billing" }
                         customerPath: { type: string }
         "403": { description: "`platform_admin_required`" }
@@ -367,6 +368,26 @@ paths:
         "200": { description: Cobrança salva, content: { application/json: { schema: { type: object, properties: { id: { type: string }, billing: { $ref: "#/components/schemas/Billing" }, plan: { $ref: "#/components/schemas/PlanStatus" } } } } } }
         "400": { description: "`invalid_plan` (plano inexistente, ou fora de venda para quem ainda não o tem), `invalid_plan_price`, `invalid_payment_url`, `invalid_due_date` ou `invalid_limit`" }
         "404": { description: "`tenant_not_found`" }
+  /v1/admin/tenants/{id}/vision:
+    put:
+      summary: IA que analisa as fotos de uma empresa (administração)
+      description: "`provider` null ou vazio = padrão do site (`VISION_PROVIDER`). `model` em branco = o modelo padrão do provedor. Vale a partir da próxima estimativa."
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                provider: { type: [string, "null"], enum: [openai, anthropic, demo, null] }
+                model: { type: [string, "null"] }
+      responses:
+        "200": { description: Salvo, content: { application/json: { schema: { type: object, properties: { id: { type: string }, vision: { $ref: "#/components/schemas/TenantVision" } } } } } }
+        "400": { description: "`invalid_provider` ou `invalid_model`" }
+        "403": { description: "`platform_admin_required`" }
+        "404": { description: "`tenant_not_found`" }
+        "409": { description: "`openai_key_missing` ou `anthropic_key_missing`" }
   /v1/admin/plans:
     get:
       summary: Planos com o número de empresas em cada um (administração)
@@ -1068,6 +1089,12 @@ components:
             properties:
               items: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/DetectedItem" } }
   schemas:
+    TenantVision:
+      type: object
+      description: IA escolhida para a empresa; nulos = padrão do site.
+      properties:
+        provider: { type: [string, "null"] }
+        model: { type: [string, "null"] }
     PhotoReference:
       type: object
       required: [assetId, sha256, view]
